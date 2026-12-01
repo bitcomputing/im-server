@@ -142,6 +142,9 @@ func TestMySQLOwnerInboxAtomicAndIdempotent(t *testing.T) {
 			if down.MsgId != receipt.MessageID || down.TargetId != target || inboxTarget != target || recipient != b.OwnerIMID || down.UnreadIndex != wantUnread || down.IsSend != (kind == "owner_send") || kind == "avatar_pair_group" && down.Flags != 8 {
 				t.Fatalf("owner inbox binding: %+v", &down)
 			}
+			if down.GetConversationBusiness().GetType() != storedKind {
+				t.Fatalf("owner sync business type = %q, want %q", down.GetConversationBusiness().GetType(), storedKind)
+			}
 			var unread int64
 			if err = db.QueryRow(`SELECT latest_unread_msg_index FROM conversations WHERE user_id=? AND target_id=?`, b.OwnerIMID, target).Scan(&unread); err != nil || unread != wantUnread {
 				t.Fatalf("unread=%d %v", unread, err)

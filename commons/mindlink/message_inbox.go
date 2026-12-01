@@ -142,6 +142,7 @@ func (v *Verifier) MaterializeOwnerInbox(ctx context.Context, db *sql.DB, id str
 	}
 	// Only the persisted owner's immutable mapping chooses the recipient/target.
 	down.TargetId = p.native
+	down.ConversationBusiness = &pbobjs.ConversationBusiness{Type: p.kind}
 	down.IsSend = down.SenderId == p.ownerIM
 	box := "inboxmsgs"
 	if down.IsSend {

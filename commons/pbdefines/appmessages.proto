@@ -162,6 +162,7 @@ message DownMsg{
   int64 readTime = 36;
   FriendInfo friendInfo = 37;
   UserInfo senderInfo = 38;
+  ConversationBusiness conversationBusiness = 39;
 
   UserInfo receiverInfo = 101;
   FriendInfo senderFriendInfo = 102;
