@@ -230,7 +230,7 @@ func pageOwnerList(ctx context.Context, view *UserConversations, visible map[str
 const ownerUnreadScope = ` FROM mindlink_conversations m
  JOIN mindlink_owner_barriers b ON b.environment=m.environment AND b.tenant_id=m.tenant_id AND b.appkey=m.appkey AND b.owner_id=m.owner_id
  JOIN conversations c ON c.app_key=m.native_appkey AND BINARY c.user_id=BINARY m.owner_im_id AND BINARY c.target_id=BINARY m.native_target_id AND c.channel_type=m.channel_type AND c.sub_channel=''
- WHERE m.appkey=? AND BINARY m.owner_im_id=BINARY ? AND b.read_enabled AND b.list_projection_ready
+ WHERE m.appkey=? AND BINARY m.owner_im_id=BINARY ? AND b.read_enabled
  AND m.state IN ('active','disabled') AND c.is_deleted=0 AND c.latest_unread_msg_index>c.latest_read_msg_index
  AND (m.channel_type=1 OR EXISTS(SELECT 1 FROM groupmembers g WHERE g.app_key=c.app_key AND BINARY g.group_id=BINARY c.target_id AND BINARY g.member_id=BINARY c.user_id))`
 

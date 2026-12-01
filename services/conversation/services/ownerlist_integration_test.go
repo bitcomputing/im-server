@@ -169,10 +169,14 @@ func TestOwnerListRequiresNegotiationReadAndMigration(t *testing.T) {
 		t.Fatal("multiple kinds", home)
 	}
 	configures.Config.Mindlink.Enabled = true
-	code, total := QryTotalUnreadCountV2(ctx, "42", &pbobjs.QryTotalUnreadCountReq{})
-	if code != 0 || total.TotalCount != 5 {
-		t.Fatal("ordinary 4 + home 1, excluding pair 3", code, total)
+	checkTotal := func(want int64) {
+		t.Helper()
+		code, total := QryTotalUnreadCountV2(ctx, "42", &pbobjs.QryTotalUnreadCountReq{})
+		if code != 0 || total == nil || total.TotalCount != want {
+			t.Fatalf("total unread: want %d, code=%d response=%v", want, code, total)
+		}
 	}
+	set("UPDATE conversations SET latest_unread_msg_index=2 WHERE channel_type=1")
 	set("INSERT INTO mindlink_conversations(environment,tenant_id,appkey,owner_id,conversation_id,kind,channel_type,native_target_id,owner_im_id,policy_version,state,members_json) SELECT environment,tenant_id,appkey,owner_id,REPEAT('d',64),kind,channel_type,'test-pair-2',owner_im_id,policy_version,state,members_json FROM mindlink_conversations WHERE native_target_id='test-pair'")
 	set("INSERT INTO groupmembers(app_key,group_id,member_id) VALUES('list-app','test-pair-2','42')")
 	set("INSERT INTO conversations(app_key,user_id,target_id,channel_type,latest_unread_msg_index) VALUES('list-app','42','test-pair-2',2,1)")
@@ -184,10 +188,20 @@ func TestOwnerListRequiresNegotiationReadAndMigration(t *testing.T) {
 		}
 	}
 	checkDot(true)
+	checkTotal(7) // ordinary 4 + home 1 + owner DM 2
+	set("UPDATE mindlink_owner_barriers SET list_projection_ready=FALSE")
+	checkDot(true)
+	checkTotal(7)
+	set("UPDATE mindlink_owner_barriers SET read_enabled=FALSE")
+	checkDot(false)
+	checkTotal(4)
+	set("UPDATE mindlink_owner_barriers SET read_enabled=TRUE")
 	set("UPDATE conversations SET latest_read_msg_index=latest_unread_msg_index WHERE target_id='test-pair'")
 	checkDot(true)
 	set("UPDATE conversations SET latest_read_msg_index=latest_unread_msg_index WHERE target_id='test-pair-2'")
 	checkDot(false)
+	checkTotal(7)
+	set("UPDATE mindlink_owner_barriers SET list_projection_ready=TRUE")
 	var foreign = bases.CreateRpcCtx("list-app", "ordinary-peer")
 	if rows, ready, e := ownerListRows(foreign, ""); e != nil || ready || len(rows) > 0 {
 		t.Fatal("foreign owner read", ready, e)
