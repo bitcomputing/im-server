@@ -36,7 +36,7 @@ func testOwnerRead(t *testing.T, kind string) {
 			t.Fatal(err)
 		}
 	}
-	exec("UPDATE mindlink_owner_barriers SET list_projection_ready=TRUE")
+	exec("UPDATE mindlink_owner_barriers SET list_projection_ready=FALSE, write_enabled=FALSE")
 	members := `[{"avatar_id":"A"}]`
 	if kind == "avatar_pair_group" {
 		members = `[{"avatar_id":"A"},{"avatar_id":"B"}]`
@@ -60,7 +60,7 @@ func testOwnerRead(t *testing.T, kind string) {
 	if code, _, _ := SetOwnerConversationRead(bases.CreateRpcCtx("list-app", "ordinary-peer"), req); code == 0 {
 		t.Fatal("foreign owner")
 	}
-	for _, step := range []struct {
+	for i, step := range []struct {
 		pos          string
 		index        int64
 		changed, dot bool
@@ -71,6 +71,14 @@ func testOwnerRead(t *testing.T, kind string) {
 		code, receipt, changed := SetOwnerConversationRead(ctx, req)
 		if code != 0 || changed != step.changed || receipt.ReadIndex != step.index || receipt.SeenSeq != strconv.FormatInt(20+step.index, 10) || receipt.ConversationId != id || receipt.TargetId != target || receipt.Kind != kind || receipt.ChannelType != channel {
 			t.Fatalf("read %s: code=%d receipt=%v changed=%t", step.pos, code, receipt, changed)
+		}
+		if i == 0 {
+			// The first displayed position is committed before this account switches lists.
+			rows, ready, err := ownerListRows(ctx, target, kind)
+			if err != nil || ready || len(rows) != 0 {
+				t.Fatalf("marking read enabled the owner list: ready=%t rows=%v err=%v", ready, rows, err)
+			}
+			exec("UPDATE mindlink_owner_barriers SET list_projection_ready=TRUE")
 		}
 		rows, ready, err := ownerListRows(ctx, target, kind)
 		if err != nil || !ready || len(rows) != 1 || rows[0].UnreadCount != 2-step.index || rows[0].LatestReadIndex != step.index {
@@ -92,7 +100,7 @@ func testOwnerRead(t *testing.T, kind string) {
 		}
 		exec("INSERT INTO groupmembers(app_key,group_id,member_id) VALUES('list-app',?,'42')", target)
 	}
-	exec("UPDATE mindlink_owner_barriers SET read_enabled=FALSE")
+	exec("UPDATE mindlink_owner_barriers SET list_projection_ready=FALSE, read_enabled=FALSE")
 	if code, _, _ := SetOwnerConversationRead(ctx, req); code == 0 {
 		t.Fatal("accepted a revoked read grant")
 	}

@@ -44,7 +44,7 @@ JOIN conversations c ON c.app_key=m.native_appkey AND BINARY c.user_id=BINARY m.
 WHERE m.appkey=? AND BINARY m.owner_im_id=BINARY ? AND m.conversation_id=?
 AND ((m.kind='owner_avatar_dm' AND m.channel_type=1) OR (m.kind IN ('mindlink_group','avatar_pair_group') AND m.channel_type=2 AND EXISTS (SELECT 1 FROM groupmembers g WHERE g.app_key=c.app_key AND BINARY g.group_id=BINARY c.target_id AND BINARY g.member_id=BINARY c.user_id)))
 AND m.policy_version>0 AND m.state IN ('active','disabled')
-AND b.read_enabled AND b.list_projection_ready AND c.is_deleted=0 FOR UPDATE`, app, owner, req.ConversationId).Scan(&row)
+AND b.read_enabled AND c.is_deleted=0 FOR UPDATE`, app, owner, req.ConversationId).Scan(&row)
 		if result.Error != nil {
 			return result.Error
 		}
