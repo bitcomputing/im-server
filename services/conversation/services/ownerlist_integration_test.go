@@ -5,6 +5,7 @@ package services
 import (
 	"google.golang.org/protobuf/proto"
 	"im-server/commons/bases"
+	"im-server/commons/configures"
 	"im-server/commons/dbcommons"
 	"im-server/commons/pbdefines/pbobjs"
 	"strings"
@@ -132,7 +133,7 @@ func TestOwnerListRequiresNegotiationReadAndMigration(t *testing.T) {
 			t.Fatal("repeated target", r.TargetId)
 		}
 		got[r.TargetId] = true
-		if r.TargetId == "test-pair" && (r.Business.GetType() != "avatar_pair_group" || !r.Business.ReadOnly || r.Msg != nil || r.Business.HasNew || r.UnreadCount != 0) {
+		if r.TargetId == "test-pair" && (r.Business.GetType() != "avatar_pair_group" || !r.Business.ReadOnly || r.Msg != nil || r.UnreadCount != 0) {
 			t.Fatal("invalid empty pair", r)
 		}
 		if page.IsFinished {
@@ -146,6 +147,47 @@ func TestOwnerListRequiresNegotiationReadAndMigration(t *testing.T) {
 	if !got["test-home"] || !got["test-pair"] || !got[listAvatar] || !got["ordinary-peer"] {
 		t.Fatal("missing owner targets", got)
 	}
+	// Pair unread is visible on the individual row and never contributes to the owner total.
+	set("UPDATE conversations SET latest_unread_msg_index=3 WHERE target_id='test-pair'")
+	set("UPDATE conversations SET latest_unread_msg_index=1 WHERE target_id='test-home'")
+	scoped := func(kinds ...string) map[string]int64 {
+		t.Helper()
+		code, page := QryConversationsV2(ctx, &pbobjs.QryConversationsReq{OwnerBusinessList: true, Count: 20, Kinds: kinds})
+		if code != 0 {
+			t.Fatal("filtered list", code)
+		}
+		out := map[string]int64{}
+		for _, row := range page.Conversations {
+			out[row.TargetId] = row.UnreadCount
+		}
+		return out
+	}
+	if pairs := scoped("avatar_pair_group"); len(pairs) != 1 || pairs["test-pair"] != 3 {
+		t.Fatal("pair detail", pairs)
+	}
+	if home := scoped("normal_dm", "mindlink_group"); home["test-home"] != 1 || home["ordinary-peer"] != 3 || len(home) != 3 {
+		t.Fatal("multiple kinds", home)
+	}
+	configures.Config.Mindlink.Enabled = true
+	code, total := QryTotalUnreadCountV2(ctx, "42", &pbobjs.QryTotalUnreadCountReq{})
+	if code != 0 || total.TotalCount != 5 {
+		t.Fatal("ordinary 4 + home 1, excluding pair 3", code, total)
+	}
+	set("INSERT INTO mindlink_conversations(environment,tenant_id,appkey,owner_id,conversation_id,kind,channel_type,native_target_id,owner_im_id,policy_version,state,members_json) SELECT environment,tenant_id,appkey,owner_id,REPEAT('d',64),kind,channel_type,'test-pair-2',owner_im_id,policy_version,state,members_json FROM mindlink_conversations WHERE native_target_id='test-pair'")
+	set("INSERT INTO groupmembers(app_key,group_id,member_id) VALUES('list-app','test-pair-2','42')")
+	set("INSERT INTO conversations(app_key,user_id,target_id,channel_type,latest_unread_msg_index) VALUES('list-app','42','test-pair-2',2,1)")
+	checkDot := func(want bool) {
+		t.Helper()
+		code, page := QryConversationsV2(ctx, &pbobjs.QryConversationsReq{OwnerBusinessList: true, CheckPairUnread: true})
+		if code != 0 || page.PairUnread == nil || *page.PairUnread != want || len(page.Conversations) != 0 {
+			t.Fatal("folder aggregate", code, page)
+		}
+	}
+	checkDot(true)
+	set("UPDATE conversations SET latest_read_msg_index=latest_unread_msg_index WHERE target_id='test-pair'")
+	checkDot(true)
+	set("UPDATE conversations SET latest_read_msg_index=latest_unread_msg_index WHERE target_id='test-pair-2'")
+	checkDot(false)
 	var foreign = bases.CreateRpcCtx("list-app", "ordinary-peer")
 	if rows, ready, e := ownerListRows(foreign, ""); e != nil || ready || len(rows) > 0 {
 		t.Fatal("foreign owner read", ready, e)

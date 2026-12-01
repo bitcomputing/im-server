@@ -9,6 +9,7 @@ import (
 	"im-server/services/conversation/storages/dbs"
 	"im-server/services/conversation/storages/models"
 	"math"
+	"slices"
 	"sort"
 
 	"google.golang.org/protobuf/proto"
@@ -21,7 +22,7 @@ import (
 
 // Both queries share one snapshot so a readiness/permission change cannot mix
 // one account's classification with another snapshot's message previews.
-func ownerListRows(ctx context.Context, target string) ([]*pbobjs.Conversation, bool, error) {
+func ownerListRows(ctx context.Context, target string, kinds ...string) ([]*pbobjs.Conversation, bool, error) {
 	app, owner := bases.GetAppKeyFromCtx(ctx), bases.GetRequesterIdFromCtx(ctx)
 	if app == "" || owner == "" {
 		return nil, false, errors.New("missing owner list identity")
@@ -48,6 +49,10 @@ func ownerListRows(ctx context.Context, target string) ([]*pbobjs.Conversation, 
 		if target != "" {
 			filter = " AND BINARY m.native_target_id=BINARY ?"
 			args = append(args, target)
+		}
+		if len(kinds) > 0 {
+			filter += " AND m.kind IN ?"
+			args = append(args, kinds)
 		}
 		rows, err := tx.Raw("SELECT m.kind,m.conversation_id,m.members_json,m.state,b.write_enabled,c.target_id,c.channel_type,c.sort_time,c.sync_time,c.is_top,c.top_updated_time,c.undisturb_type,c.latest_unread_msg_index,c.latest_read_msg_index,COALESCE(s.seen_seq,0)"+scope+
 			" JOIN conversations c ON c.app_key=m.native_appkey AND BINARY c.user_id=BINARY m.owner_im_id AND BINARY c.target_id=BINARY m.native_target_id AND c.channel_type=m.channel_type AND c.sub_channel='' AND c.is_deleted=0 "+
@@ -86,9 +91,7 @@ func ownerListRows(ctx context.Context, target string) ([]*pbobjs.Conversation, 
 					return errors.New("invalid mapped conversation")
 				}
 			}
-			if b.Type != "avatar_pair_group" {
-				r.UnreadCount = max(0, r.LatestUnreadIndex-r.LatestReadIndex)
-			}
+			r.UnreadCount = max(0, r.LatestUnreadIndex-r.LatestReadIndex)
 			result = append(result, r)
 			positions = append(positions, seen)
 		}
@@ -99,7 +102,7 @@ func ownerListRows(ctx context.Context, target string) ([]*pbobjs.Conversation, 
 			return err
 		}
 		for i, r := range result {
-			if r.Business.Type != "avatar_pair_group" && positions[i] > 0 && r.UnreadCount > 0 {
+			if positions[i] > 0 && r.UnreadCount > 0 {
 				index, err := (dbs.SeenDao{DB: tx}).OwnerReadIndex(app, owner, r.TargetId, r.ChannelType, positions[i])
 				if err != nil {
 					return err
@@ -124,7 +127,6 @@ func ownerListRows(ctx context.Context, target string) ([]*pbobjs.Conversation, 
 			msg.IsSend = msg.SenderId == owner
 			msg.TargetId = r.TargetId
 			r.Msg = msg
-			r.Business.HasNew = last.MsgSeqNo > positions[i]
 		}
 		return nil
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
@@ -150,6 +152,18 @@ func pageOwnerList(ctx context.Context, view *UserConversations, visible map[str
 	special := make(map[ownerListKey]*pbobjs.Conversation, len(internal))
 	keys := make([]ownerListKey, 0, len(normal)+len(internal))
 	for _, r := range normal {
+		if len(req.Kinds) > 0 {
+			kind := "system"
+			switch r.ChannelType {
+			case pbobjs.ChannelType_Private:
+				kind = "normal_dm"
+			case pbobjs.ChannelType_Group:
+				kind = "normal_group"
+			}
+			if !slices.Contains(req.Kinds, kind) {
+				continue
+			}
+		}
 		if r.IsDeleted != 0 || req.TargetId != "" && req.TargetId != r.TargetId {
 			continue
 		}
@@ -223,4 +237,42 @@ func pageOwnerList(ctx context.Context, view *UserConversations, visible map[str
 		}
 	}
 	return errs.IMErrorCode_SUCCESS, resp
+}
+
+const ownerUnreadScope = ` FROM mindlink_conversations m
+ JOIN mindlink_owner_barriers b ON b.environment=m.environment AND b.tenant_id=m.tenant_id AND b.appkey=m.appkey AND b.owner_id=m.owner_id
+ JOIN conversations c ON c.app_key=m.native_appkey AND BINARY c.user_id=BINARY m.owner_im_id AND BINARY c.target_id=BINARY m.native_target_id AND c.channel_type=m.channel_type AND c.sub_channel=''
+ WHERE m.appkey=? AND BINARY m.owner_im_id=BINARY ? AND b.read_enabled AND b.list_projection_ready
+ AND m.state IN ('active','disabled') AND c.is_deleted=0 AND c.latest_unread_msg_index>c.latest_read_msg_index
+ AND (m.channel_type=1 OR EXISTS(SELECT 1 FROM groupmembers g WHERE g.app_key=c.app_key AND BINARY g.group_id=BINARY c.target_id AND BINARY g.member_id=BINARY c.user_id))`
+
+func addOwnerUnreadRows(ctx context.Context, view *UserConversations, visible map[string]bool) error {
+	var rows []struct {
+		TargetId                                 string
+		ChannelType                              pbobjs.ChannelType
+		LatestUnreadMsgIndex, LatestReadMsgIndex int64
+	}
+	err := dbcommons.GetDb().WithContext(ctx).Raw("SELECT c.target_id,c.channel_type,c.latest_unread_msg_index,c.latest_read_msg_index"+ownerUnreadScope+" AND m.kind IN ('mindlink_group','owner_avatar_dm')", bases.GetAppKeyFromCtx(ctx), bases.GetRequesterIdFromCtx(ctx)).Scan(&rows).Error
+	if err != nil {
+		return err
+	}
+	for i := range rows {
+		r := &rows[i]
+		key := getConverItemKey(r.TargetId, "", r.ChannelType)
+		item := view.ConverItemMap[key]
+		if item == nil {
+			item = &models.Conversation{TargetId: r.TargetId, ChannelType: r.ChannelType}
+			view.ConverItemMap[key] = item
+		}
+		item.LatestUnreadMsgIndex = r.LatestUnreadMsgIndex
+		item.LatestReadMsgIndex = r.LatestReadMsgIndex
+		visible[key] = true
+	}
+	return nil
+}
+
+func ownerPairUnread(ctx context.Context) (bool, error) {
+	var exists bool
+	err := dbcommons.GetDb().WithContext(ctx).Raw("SELECT EXISTS(SELECT 1"+ownerUnreadScope+" AND m.kind='avatar_pair_group')", bases.GetAppKeyFromCtx(ctx), bases.GetRequesterIdFromCtx(ctx)).Scan(&exists).Error
+	return exists, err
 }

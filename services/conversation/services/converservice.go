@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"im-server/commons/bases"
+	"im-server/commons/configures"
 	"im-server/commons/errs"
 	"im-server/commons/pbdefines/pbobjs"
 	"im-server/services/commonservices"
@@ -302,6 +303,13 @@ func QryConversationsV2(ctx context.Context, req *pbobjs.QryConversationsReq) (e
 	if req == nil || req.Count < 0 || req.Count == math.MaxInt32 {
 		return errs.IMErrorCode_MSG_PARAM_ILLEGAL, nil
 	}
+	for _, kind := range req.Kinds {
+		switch kind {
+		case "normal_dm", "normal_group", "system", "mindlink_group", "owner_avatar_dm", "avatar_pair_group":
+		default:
+			return errs.IMErrorCode_MSG_PARAM_ILLEGAL, nil
+		}
+	}
 	appkey := bases.GetAppKeyFromCtx(ctx)
 	userId := bases.GetRequesterIdFromCtx(ctx)
 	startTime := req.StartTime
@@ -317,13 +325,23 @@ func QryConversationsV2(ctx context.Context, req *pbobjs.QryConversationsReq) (e
 	resp := &pbobjs.QryConversationsResp{
 		Conversations: []*pbobjs.Conversation{},
 	}
+	if req.OwnerBusinessList && req.CheckPairUnread {
+		if code := bases.NativePolicyCode(bases.CheckNativeIdentities(ctx, appkey, []string{userId}, nil)); code != 0 {
+			return code, nil
+		}
+		value, err := ownerPairUnread(ctx)
+		if err != nil {
+			return errs.IMErrorCode_API_INTERNAL_RESP_FAIL, nil
+		}
+		return errs.IMErrorCode_SUCCESS, &pbobjs.QryConversationsResp{OwnerBusinessList: true, IsFinished: true, PairUnread: &value}
+	}
 	userConvers := getUserConvers(appkey, userId)
 	code, userConvers, visible := nativeConverVisibility(ctx, userConvers)
 	if code != 0 {
 		return code, nil
 	}
 	if req.OwnerBusinessList && req.Tag == "" && req.ExceptTag == "" {
-		rows, ready, err := ownerListRows(ctx, req.TargetId)
+		rows, ready, err := ownerListRows(ctx, req.TargetId, req.Kinds...)
 		if err != nil {
 			return errs.IMErrorCode_API_INTERNAL_RESP_FAIL, nil
 		}
@@ -585,6 +603,14 @@ func QryTotalUnreadCountV2(ctx context.Context, userId string, req *pbobjs.QryTo
 	code, userConvers, visible := nativeConverVisibility(ctx, userConvers)
 	if code != 0 {
 		return code, nil
+	}
+	// The native visibility mask covers ordinary conversations. Add the owner's
+	// unread business conversations, with pairs excluded by kind at the source.
+	if configures.Config.Mindlink.Enabled && userId == bases.GetRequesterIdFromCtx(ctx) {
+		err := addOwnerUnreadRows(ctx, userConvers, visible)
+		if err != nil {
+			return errs.IMErrorCode_API_INTERNAL_RESP_FAIL, nil
+		}
 	}
 	return errs.IMErrorCode_SUCCESS, &pbobjs.QryTotalUnreadCountResp{
 		TotalCount: userConvers.totalUnreadCount(req.Filter, visible),

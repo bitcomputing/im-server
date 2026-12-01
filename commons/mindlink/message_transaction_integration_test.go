@@ -143,7 +143,7 @@ func TestMySQLReliableMessageAtomicNativeHistory(t *testing.T) {
 	var content struct {
 		Content string `json:"content"`
 	}
-	if json.Unmarshal(down.MsgContent, &content) != nil || content.Content != "真实消息 <&> 😀" || down.MsgId != receipt.MessageID || down.MsgSeqNo != seq || down.MsgTime != stamp || down.SenderId != native.SenderPrincipalID || down.TargetId != native.TargetPrincipalID || down.Flags != 8 || down.MentionInfo == nil || len(down.MentionInfo.TargetUsers) != 1 || down.MentionInfo.TargetUsers[0].UserId != conversation.Members[1].PrincipalID {
+	if json.Unmarshal(down.MsgContent, &content) != nil || content.Content != "真实消息 <&> 😀" || down.MsgId != receipt.MessageID || down.MsgSeqNo != seq || down.MsgTime != stamp || down.SenderId != native.SenderPrincipalID || down.TargetId != native.TargetPrincipalID || down.Flags != 10 || down.MentionInfo == nil || len(down.MentionInfo.TargetUsers) != 1 || down.MentionInfo.TargetUsers[0].UserId != conversation.Members[1].PrincipalID {
 		t.Fatal("native message lost body, identity, sequence or mention")
 	}
 	var queued []byte

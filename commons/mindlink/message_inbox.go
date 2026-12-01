@@ -102,9 +102,7 @@ func (v *Verifier) MaterializeOwnerInbox(ctx context.Context, db *sql.DB, id str
 		if native.ChannelType != 1 || !(native.SenderPrincipalID == p.ownerIM && native.TargetPrincipalID == p.native || native.SenderPrincipalID == p.native && native.TargetPrincipalID == p.ownerIM) {
 			return false, ErrUnknownResult
 		}
-	case "avatar_pair_group":
-		expectedFlags = 8
-	case "mindlink_group":
+	case "avatar_pair_group", "mindlink_group":
 	default:
 		return false, ErrNotReady
 	}
@@ -124,7 +122,7 @@ func (v *Verifier) MaterializeOwnerInbox(ctx context.Context, db *sql.DB, id str
 		return false, ErrNotReady
 	}
 	var down pbobjs.DownMsg
-	if !bytes.Equal(stored, payload) || proto.Unmarshal(payload, &down) != nil || down.MsgId != receipt.MessageID || strconv.FormatInt(down.MsgSeqNo, 10) != receipt.MsgSeqNo || strconv.FormatInt(down.MsgTime, 10) != receipt.MsgTime || down.SenderId != native.SenderPrincipalID || down.Flags != expectedFlags {
+	if !bytes.Equal(stored, payload) || proto.Unmarshal(payload, &down) != nil || down.MsgId != receipt.MessageID || strconv.FormatInt(down.MsgSeqNo, 10) != receipt.MsgSeqNo || strconv.FormatInt(down.MsgTime, 10) != receipt.MsgTime || down.SenderId != native.SenderPrincipalID || (down.Flags != expectedFlags && !(p.kind == "avatar_pair_group" && down.Flags == 8)) {
 		return false, ErrUnknownResult
 	}
 	// Workers can claim different rows concurrently. The owner barrier serializes
@@ -151,7 +149,11 @@ func (v *Verifier) MaterializeOwnerInbox(ctx context.Context, db *sql.DB, id str
 	if down.ReferMsg != nil {
 		down.ReferMsg.IsSend = down.ReferMsg.SenderId == p.ownerIM
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO conversations(app_key,user_id,target_id,channel_type,sub_channel) VALUES(?,?,?,?,'') ON DUPLICATE KEY UPDATE id=id`, c.AppKey, p.ownerIM, p.native, native.ChannelType)
+	defaultMute := 0
+	if p.kind == "avatar_pair_group" {
+		defaultMute = 1
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO conversations(app_key,user_id,target_id,channel_type,sub_channel,undisturb_type) VALUES(?,?,?,?,'',?) ON DUPLICATE KEY UPDATE id=id`, c.AppKey, p.ownerIM, p.native, native.ChannelType, defaultMute)
 	if err != nil {
 		return false, err
 	}
@@ -159,7 +161,10 @@ func (v *Verifier) MaterializeOwnerInbox(ctx context.Context, db *sql.DB, id str
 	if err = tx.QueryRowContext(ctx, `SELECT latest_unread_msg_index,sort_time,undisturb_type FROM conversations WHERE app_key=? AND user_id=? AND target_id=? AND channel_type=? AND sub_channel='' FOR UPDATE`, c.AppKey, p.ownerIM, p.native, native.ChannelType).Scan(&unread, &sortTime, &down.UndisturbType); err != nil {
 		return false, err
 	}
-	if expectedFlags == 10 && !down.IsSend {
+	if down.UndisturbType == 1 {
+		down.Flags |= 0x40
+	}
+	if down.Flags&2 != 0 && !down.IsSend {
 		unread++
 	}
 	down.UnreadIndex = unread
@@ -174,7 +179,17 @@ func (v *Verifier) MaterializeOwnerInbox(ctx context.Context, db *sql.DB, id str
 	if err != nil {
 		return false, err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE conversations SET latest_msg_id=?,latest_msg=?,latest_unread_msg_index=?,sort_time=?,sync_time=?,is_deleted=0 WHERE app_key=? AND user_id=? AND target_id=? AND channel_type=? AND sub_channel=''`, down.MsgId, raw, unread, down.MsgTime, down.MsgTime, c.AppKey, p.ownerIM, p.native, native.ChannelType); err != nil {
+	var readIndex int64
+	if p.kind == "avatar_pair_group" {
+		var seen int64
+		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seen_seq),0) FROM conversation_seen WHERE app_key=? AND user_id=? AND target_id=? AND channel_type=? AND sub_channel=''`, c.AppKey, p.ownerIM, p.native, native.ChannelType).Scan(&seen); err != nil {
+			return false, err
+		}
+		if down.MsgSeqNo <= seen {
+			readIndex = unread
+		}
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE conversations SET latest_read_msg_index=GREATEST(latest_read_msg_index,?),latest_msg_id=?,latest_msg=?,latest_unread_msg_index=?,sort_time=?,sync_time=?,is_deleted=0 WHERE app_key=? AND user_id=? AND target_id=? AND channel_type=? AND sub_channel=''`, readIndex, down.MsgId, raw, unread, down.MsgTime, down.MsgTime, c.AppKey, p.ownerIM, p.native, native.ChannelType); err != nil {
 		return false, err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO `+box+`(app_key,user_id,target_id,channel_type,send_time,msg_id,msg_type,msg_body) VALUES(?,?,?,?,?,?,?,?)`, c.AppKey, p.ownerIM, p.native, native.ChannelType, down.MsgTime, down.MsgId, down.MsgType, raw); err != nil {

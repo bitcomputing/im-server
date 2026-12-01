@@ -514,6 +514,8 @@ message GlobalConver{
 message QryConversationsReq{
   bool ownerBusinessList = 52;
   string ownerListCursor = 53;
+  repeated string kinds = 54;
+  bool checkPairUnread = 55;
   int64 startTime = 1;
   int32 count = 2;
   int32 order = 3;
@@ -528,6 +530,7 @@ message QryConversationsReq{
 message QryConversationsResp{
   bool ownerBusinessList = 3;
   string ownerListCursor = 4;
+  optional bool pairUnread = 5;
   repeated Conversation conversations = 1;
   bool isFinished = 2;
 }
@@ -1183,5 +1186,5 @@ message ConversationBusiness {
   string businessId = 2;
   repeated string avatarIds = 3;
   bool readOnly = 4;
-  bool hasNew = 5;
+  reserved 5;
 }

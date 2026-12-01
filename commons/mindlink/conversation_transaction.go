@@ -142,7 +142,11 @@ func (v *Verifier) transactConversationEnsure(ctx context.Context, db *sql.DB, a
 			}
 			// Create an empty inbox row without restoring a previously hidden one.
 			now := time.Now().UnixMilli()
-			if _, err := tx.ExecContext(ctx, `INSERT INTO conversations(app_key,user_id,target_id,channel_type,sub_channel,sort_time,sync_time) VALUES(?,?,?,?,'',?,?) ON DUPLICATE KEY UPDATE id=id`, c.AppKey, b.OwnerIMID, b.NativeTargetID, channel, now, now); err != nil {
+			mute := 0
+			if b.Kind == "avatar_pair_group" {
+				mute = 1
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO conversations(app_key,user_id,target_id,channel_type,sub_channel,sort_time,sync_time,undisturb_type) VALUES(?,?,?,?,'',?,?,?) ON DUPLICATE KEY UPDATE id=id`, c.AppKey, b.OwnerIMID, b.NativeTargetID, channel, now, now, mute); err != nil {
 				return nil, ErrUnknownResult
 			}
 			if channel == 2 {

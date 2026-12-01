@@ -51,7 +51,7 @@ func TestMySQLOwnerInboxAtomicAndIdempotent(t *testing.T) {
 				t.Fatal("inbox failure claimed success")
 			}
 			var count int
-			if err = db.QueryRow(`SELECT COUNT(*) FROM conversations`).Scan(&count); err != nil || count != 0 {
+			if err = db.QueryRow(`SELECT COUNT(*) FROM conversations WHERE latest_msg_id<>''`).Scan(&count); err != nil || count != 0 {
 				t.Fatalf("conversation survived rollback: %d %v", count, err)
 			}
 			if _, err = db.Exec(`DROP TRIGGER inbox_failure`); err != nil {
@@ -136,10 +136,10 @@ func TestMySQLOwnerInboxAtomicAndIdempotent(t *testing.T) {
 				t.Fatal("revoked read accepted", err)
 			}
 			wantUnread := int64(1)
-			if kind == "avatar_pair_group" || kind == "owner_send" {
+			if kind == "owner_send" {
 				wantUnread = 0
 			}
-			if down.MsgId != receipt.MessageID || down.TargetId != target || inboxTarget != target || recipient != b.OwnerIMID || down.UnreadIndex != wantUnread || down.IsSend != (kind == "owner_send") || kind == "avatar_pair_group" && down.Flags != 8 {
+			if down.MsgId != receipt.MessageID || down.TargetId != target || inboxTarget != target || recipient != b.OwnerIMID || down.UnreadIndex != wantUnread || down.IsSend != (kind == "owner_send") || kind == "avatar_pair_group" && (down.UndisturbType != 1 || down.Flags != (10|0x40)) {
 				t.Fatalf("owner inbox binding: %+v", &down)
 			}
 			if down.GetConversationBusiness().GetType() != storedKind {
@@ -203,8 +203,8 @@ func TestMySQLQuietPairRecoversOnlySynchronization(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM inboxmsgs`).Scan(&count); err != nil || count != 1 {
 		t.Fatal("recovery duplicated message", count, err)
 	}
-	if err := db.QueryRow(`SELECT latest_unread_msg_index FROM conversations`).Scan(&unread); err != nil || unread != 0 {
-		t.Fatal("quiet recovery counted unread", unread, err)
+	if err := db.QueryRow(`SELECT latest_unread_msg_index FROM conversations`).Scan(&unread); err != nil || unread != 1 {
+		t.Fatal("signal recovery must leave the single incoming unread intact", unread, err)
 	}
 }
 

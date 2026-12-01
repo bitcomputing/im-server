@@ -41,7 +41,7 @@ func nativeMindlinkRead(ctx context.Context, tx *sql.Tx, b mindlink.ReadBinding,
 		}
 		return mindlink.ReadState{}, mindlink.ErrNotReady
 	}
-	if position != nil && b.Kind != "avatar_pair_group" {
+	if position != nil {
 		channel := pbobjs.ChannelType(b.ChannelType)
 		index, err := (dbs.SeenDao{DB: db.WithContext(ctx)}).OwnerReadIndex(b.AppKey, b.RequesterID, b.TargetID, channel, state.SeenSeq)
 		if err != nil {

@@ -93,9 +93,6 @@ func (v *Verifier) SendMessage(ctx context.Context, db *sql.DB, auth *Authorizat
 			down.TargetId = native.SenderPrincipalID
 			down.MemberCount = 0
 		}
-		if authority.kind == "avatar_pair_group" {
-			down.Flags = 8
-		}
 		if len(authority.mentions) > 0 {
 			down.MentionInfo = &pbobjs.MentionInfo{MentionType: pbobjs.MentionType_Someone, TargetUsers: authority.mentions}
 		}
