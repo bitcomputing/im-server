@@ -45,3 +45,13 @@ func (dao SeenDao) OwnerReadIndex(app, owner, target string, channel pbobjs.Chan
 	}
 	return msg.UnreadIndex, nil
 }
+
+// AdvanceOwnerReadIndex applies the confirmed history position in the same transaction as seen_seq.
+func (dao SeenDao) AdvanceOwnerReadIndex(app, owner, target string, channel pbobjs.ChannelType, seen int64) (int64, error) {
+	index, err := dao.OwnerReadIndex(app, owner, target, channel, seen)
+	if err != nil || index <= 0 {
+		return index, err
+	}
+	err = dao.DB.Exec("UPDATE conversations SET latest_read_msg_index=GREATEST(latest_read_msg_index,LEAST(?,latest_unread_msg_index)) WHERE app_key=? AND user_id=? AND target_id=? AND channel_type=? AND sub_channel=''", index, app, owner, target, channel).Error
+	return index, err
+}

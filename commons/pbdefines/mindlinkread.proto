@@ -21,3 +21,17 @@ message ConverSeenState {
   int64 latest_seq = 2;
   bool has_new = 3;
 }
+
+// The SDK addresses the owner's business conversation. IM resolves its native group.
+message OwnerPairReadReq {
+  string conversation_id = 1;
+  string seen_seq = 2;
+}
+
+message OwnerPairReadResp {
+  string conversation_id = 1;
+  string group_id = 2;
+  string seen_seq = 3;
+  string latest_seq = 4;
+  int64 read_index = 5;
+}

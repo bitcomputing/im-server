@@ -43,15 +43,9 @@ func nativeMindlinkRead(ctx context.Context, tx *sql.Tx, b mindlink.ReadBinding,
 	}
 	if position != nil {
 		channel := pbobjs.ChannelType(b.ChannelType)
-		index, err := (dbs.SeenDao{DB: db.WithContext(ctx)}).OwnerReadIndex(b.AppKey, b.RequesterID, b.TargetID, channel, state.SeenSeq)
+		_, err := (dbs.SeenDao{DB: db.WithContext(ctx)}).AdvanceOwnerReadIndex(b.AppKey, b.RequesterID, b.TargetID, channel, state.SeenSeq)
 		if err != nil {
 			return mindlink.ReadState{}, err
-		}
-		if index > 0 {
-			_, err = tx.ExecContext(ctx, "UPDATE conversations SET latest_read_msg_index=GREATEST(latest_read_msg_index,LEAST(?,latest_unread_msg_index)) WHERE app_key=? AND user_id=? AND target_id=? AND channel_type=? AND sub_channel=''", index, b.AppKey, b.RequesterID, b.TargetID, channel)
-			if err != nil {
-				return mindlink.ReadState{}, err
-			}
 		}
 	}
 	return mindlink.ReadState{SeenSeq: strconv.FormatInt(state.SeenSeq, 10), LatestSeq: strconv.FormatInt(state.LatestSeq, 10), HasNew: state.HasNew}, nil

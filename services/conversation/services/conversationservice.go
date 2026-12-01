@@ -244,6 +244,7 @@ type ClearUnreadConvers struct {
 }
 
 type ClearUnreadConver struct {
+	PairBusinessID     string `json:"pair_business_id,omitempty"`
 	TargetId           string `json:"target_id"`
 	ChannelType        int32  `json:"channel_type"`
 	LatestReadMsgIndex int64  `json:"latest_read_index"`
