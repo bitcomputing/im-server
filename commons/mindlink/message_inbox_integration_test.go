@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 	"im-server/commons/pbdefines/pbobjs"
@@ -57,6 +58,12 @@ func TestMySQLOwnerInboxAtomicAndIdempotent(t *testing.T) {
 			if _, err = db.Exec(`DROP TRIGGER inbox_failure`); err != nil {
 				t.Fatal(err)
 			}
+			hiddenAt := time.Now().Add(time.Second).UnixMilli()
+			if kind == "owner_avatar_dm" {
+				if _, err = db.Exec("INSERT INTO conversations(app_key,user_id,target_id,channel_type,is_deleted,sync_time) VALUES(?,?,?,1,1,?)", ca.claims.AppKey, b.OwnerIMID, target, hiddenAt); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for i := 0; i < 2; i++ {
 				_, stored, err := NewPolicyHTTP(v, db).DrainOwnerInbox(ctx, "")
 				want := 0
@@ -65,6 +72,13 @@ func TestMySQLOwnerInboxAtomicAndIdempotent(t *testing.T) {
 				}
 				if err != nil || stored != want {
 					t.Fatalf("attempt %d stored=%v err=%v", i, stored, err)
+				}
+			}
+			if kind == "owner_avatar_dm" {
+				var hidden bool
+				var restoredAt int64
+				if err = db.QueryRow("SELECT is_deleted,sync_time FROM conversations WHERE app_key=? AND user_id=? AND target_id=? AND channel_type=1", ca.claims.AppKey, b.OwnerIMID, target).Scan(&hidden, &restoredAt); err != nil || hidden || restoredAt <= hiddenAt {
+					t.Fatal("new message failed to restore hidden DM", err)
 				}
 			}
 			var raw []byte

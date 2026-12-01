@@ -157,8 +157,8 @@ func (v *Verifier) MaterializeOwnerInbox(ctx context.Context, db *sql.DB, id str
 	if err != nil {
 		return false, err
 	}
-	var unread, sortTime int64
-	if err = tx.QueryRowContext(ctx, `SELECT latest_unread_msg_index,sort_time,undisturb_type FROM conversations WHERE app_key=? AND user_id=? AND target_id=? AND channel_type=? AND sub_channel='' FOR UPDATE`, c.AppKey, p.ownerIM, p.native, native.ChannelType).Scan(&unread, &sortTime, &down.UndisturbType); err != nil {
+	var unread, sortTime, syncTime int64
+	if err = tx.QueryRowContext(ctx, `SELECT latest_unread_msg_index,sort_time,sync_time,undisturb_type FROM conversations WHERE app_key=? AND user_id=? AND target_id=? AND channel_type=? AND sub_channel='' FOR UPDATE`, c.AppKey, p.ownerIM, p.native, native.ChannelType).Scan(&unread, &sortTime, &syncTime, &down.UndisturbType); err != nil {
 		return false, err
 	}
 	if down.UndisturbType == 1 {
@@ -174,7 +174,7 @@ func (v *Verifier) MaterializeOwnerInbox(ctx context.Context, db *sql.DB, id str
 	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(send_time),0) FROM `+box+` WHERE app_key=? AND user_id=?`, c.AppKey, p.ownerIM).Scan(&floor); err != nil {
 		return false, err
 	}
-	down.MsgTime = max(time.Now().UnixMilli(), down.MsgTime, floor+1, sortTime+1)
+	down.MsgTime = max(time.Now().UnixMilli(), down.MsgTime, floor+1, sortTime+1, syncTime+1)
 	raw, err := proto.Marshal(&down)
 	if err != nil {
 		return false, err

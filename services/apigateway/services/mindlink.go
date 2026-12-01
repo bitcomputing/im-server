@@ -5,8 +5,10 @@ import (
 	"crypto/ed25519"
 	"database/sql"
 	"encoding/base64"
+	"im-server/commons/bases"
 	"im-server/commons/configures"
 	"im-server/commons/mindlink"
+	conversation "im-server/services/conversation/services"
 	"net/http"
 	"slices"
 	"time"
@@ -48,6 +50,9 @@ func NewMindlinkHTTP(cfg configures.MindlinkConfig, db *sql.DB) (http.Handler, e
 	if db == nil {
 		return closed, mindlink.ErrNotReady
 	}
+	notify := func(app, owner, target string, hidden bool) {
+		conversation.NotifyOwnerDMVisibility(bases.CreateRpcCtx(app, owner), owner, target, hidden)
+	}
 	if cfg.DisableAuthoritySource.Enabled {
 		source, err := mindlink.NewDisableAuthoritySource(mindlink.DisableAuthoritySourceConfig{Enabled: true, Program: cfg.DisableAuthoritySource.Program, ConfigPath: cfg.DisableAuthoritySource.ConfigPath})
 		if err != nil {
@@ -59,7 +64,7 @@ func NewMindlinkHTTP(cfg configures.MindlinkConfig, db *sql.DB) (http.Handler, e
 		if err != nil {
 			return closed, err
 		}
-		return h.WithVisibilityOwner(cfg.VisibilityOwner), nil
+		return h.WithVisibilityNotifier(notify), nil
 	}
-	return mindlink.NewPolicyHTTP(v, db).WithVisibilityOwner(cfg.VisibilityOwner), nil
+	return mindlink.NewPolicyHTTP(v, db).WithVisibilityNotifier(notify), nil
 }

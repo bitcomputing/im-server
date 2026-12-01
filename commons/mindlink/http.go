@@ -12,17 +12,18 @@ import (
 	"im-server/commons/errs"
 )
 
-func (h *PolicyHTTP) WithVisibilityOwner(owner string) *PolicyHTTP {
-	copy := *h
-	copy.visibilityOwner = owner
-	return &copy
+type VisibilityNotifier func(app, owner, target string, hidden bool)
+
+func (h *PolicyHTTP) WithVisibilityNotifier(notify VisibilityNotifier) *PolicyHTTP {
+	h.notifyVisibility = notify
+	return h
 }
 
 type PolicyHTTP struct {
-	visibilityOwner string
-	verifier        *Verifier
-	db              *sql.DB
-	disableSource   *DisableAuthoritySource
+	notifyVisibility VisibilityNotifier
+	verifier         *Verifier
+	db               *sql.DB
+	disableSource    *DisableAuthoritySource
 }
 
 func NewPolicyHTTP(v *Verifier, db *sql.DB) *PolicyHTTP { return &PolicyHTTP{verifier: v, db: db} }
@@ -94,10 +95,6 @@ func (h *PolicyHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var result *MutationResult
 	if operation == OperationOwnerDMHidden {
-		if h.visibilityOwner == "" || h.visibilityOwner != auth.claims.OwnerID {
-			writePolicyError(w, ErrForbidden)
-			return
-		}
 		ids, e := h.verifier.hiddenOwnerDMs(r.Context(), h.db, auth)
 		if e != nil {
 			writePolicyError(w, e)
@@ -107,11 +104,7 @@ func (h *PolicyHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if operation == OperationOwnerDMVisibility {
-		if h.visibilityOwner == "" || auth.claims.OwnerID != h.visibilityOwner {
-			writePolicyError(w, ErrForbidden)
-			return
-		}
-		result, err = h.verifier.setOwnerDMVisibility(r.Context(), h.db, auth)
+		result, err = h.verifier.setOwnerDMVisibility(r.Context(), h.db, auth, h.notifyVisibility)
 	} else if operation == OperationPrincipalDisable {
 		if _, err := h.verifier.ParsePrincipalDisable(auth); err != nil {
 			writePolicyError(w, err)

@@ -13,6 +13,9 @@ var serviceName string = "conversation"
 type ConversationManager struct{}
 
 func (manager *ConversationManager) RegisterActors(register gmicro.IActorRegister) {
+	register.RegisterActor("owner_dm_remove", func() actorsystem.IUntypedActor {
+		return bases.BaseProcessActor(&actors.RemoveOwnerDMActor{}, serviceName)
+	})
 	register.RegisterActor("owner_conversation_read", func() actorsystem.IUntypedActor {
 		return bases.BaseProcessActor(&actors.OwnerConversationReadActor{}, serviceName)
 	})

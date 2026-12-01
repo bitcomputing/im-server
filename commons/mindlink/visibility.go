@@ -37,7 +37,7 @@ func parseOwnerDMVisibility(c Claims, raw []byte) (bool, error) {
 	return *body.Hidden, nil
 }
 
-func (v *Verifier) setOwnerDMVisibility(ctx context.Context, db *sql.DB, a *Authorization) (*MutationResult, error) {
+func (v *Verifier) setOwnerDMVisibility(ctx context.Context, db *sql.DB, a *Authorization, notify VisibilityNotifier) (*MutationResult, error) {
 	if v == nil || a == nil || a.verifier != v {
 		return nil, ErrForbidden
 	}
@@ -48,6 +48,7 @@ func (v *Verifier) setOwnerDMVisibility(ctx context.Context, db *sql.DB, a *Auth
 	}
 	var b ReadBinding
 	current := hidden
+	var changed bool
 	result, err := v.Transact(ctx, db, a, func(tx *sql.Tx, c Claims, replay bool) error {
 		b, err = readBinding(ctx, tx, c)
 		if err != nil {
@@ -60,19 +61,6 @@ func (v *Verifier) setOwnerDMVisibility(ctx context.Context, db *sql.DB, a *Auth
 			if err := tx.QueryRowContext(ctx, "SELECT is_deleted FROM conversations WHERE app_key=? AND BINARY user_id=BINARY ? AND BINARY target_id=BINARY ? AND channel_type=1 AND sub_channel='' FOR UPDATE", b.AppKey, b.RequesterID, b.TargetID).Scan(&current); err != nil {
 				return ErrUnknownResult
 			}
-			return nil
-		}
-		var writable, ready bool
-		var version int64
-		err := tx.QueryRowContext(ctx, "SELECT b.write_enabled,b.list_projection_ready,m.policy_version FROM mindlink_owner_barriers b JOIN mindlink_conversations m ON m.environment=b.environment AND m.tenant_id=b.tenant_id AND m.appkey=b.appkey AND m.owner_id=b.owner_id WHERE b.environment=? AND b.tenant_id=? AND b.appkey=? AND b.owner_id=? AND m.conversation_id=? FOR UPDATE", c.Environment, c.TenantID, c.AppKey, c.OwnerID, c.TargetID).Scan(&writable, &ready, &version)
-		if err != nil {
-			return ErrUnknownResult
-		}
-		if !ready || !writable {
-			return ErrNotReady
-		}
-		if version != c.ExpectedPolicyVersion {
-			return ErrStalePolicy
 		}
 		return nil
 	}, func(tx *sql.Tx) (json.RawMessage, error) {
@@ -83,13 +71,20 @@ func (v *Verifier) setOwnerDMVisibility(ctx context.Context, db *sql.DB, a *Auth
 		} else if err != nil {
 			return nil, ErrUnknownResult
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE conversations SET is_deleted=?,sync_time=GREATEST(sync_time+1,CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS SIGNED))"+where, hidden, b.AppKey, b.RequesterID, b.TargetID); err != nil {
-			return nil, ErrUnknownResult
+		changed = prev != hidden
+		if changed {
+			if _, err := tx.ExecContext(ctx, "UPDATE conversations SET is_deleted=?,sync_time=GREATEST(sync_time+1,CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS SIGNED))"+where, hidden, b.AppKey, b.RequesterID, b.TargetID); err != nil {
+				return nil, ErrUnknownResult
+			}
 		}
+
 		return json.Marshal(map[string]any{"operation_id": c.OperationID, "request_id": c.RequestID, "request_digest": c.RequestDigest, "conversation_id": c.TargetID, "hidden": hidden})
 	})
 	if err != nil {
 		return nil, err
+	}
+	if changed && notify != nil {
+		notify(b.AppKey, b.RequesterID, b.TargetID, hidden)
 	}
 	var receipt map[string]json.RawMessage
 	if json.Unmarshal(result.Result, &receipt) != nil || len(receipt) != 5 {

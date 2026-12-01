@@ -105,3 +105,39 @@ func testOwnerRead(t *testing.T, kind string) {
 		t.Fatal("accepted a revoked read grant")
 	}
 }
+
+func TestRemoveOwnerDMCommitsOnlyOwnedPrivateRow(t *testing.T) {
+	db, ctx, _ := nativeReadFixture(t)
+	const target = "uncached-avatar"
+	id := strings.Repeat("d", 64)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("UPDATE mindlink_owner_barriers SET write_enabled=FALSE,list_projection_ready=FALSE")
+	exec("INSERT INTO mindlink_conversations(environment,tenant_id,appkey,owner_id,conversation_id,kind,channel_type,native_target_id,owner_im_id,policy_version,state,members_json) VALUES('dev','list-tenant','list-app','42',?,'owner_avatar_dm',1,?,'42',1,'disabled','[]')", id, target)
+	if code, _, _ := RemoveOwnerDM(ctx, id); code == 0 {
+		t.Fatal("confirmed deletion without an inbox")
+	}
+	exec("INSERT INTO conversations(app_key,user_id,target_id,channel_type) VALUES('list-app','42',?,1)", target)
+	if code, _, _ := RemoveOwnerDM(bases.CreateRpcCtx("list-app", "another-owner"), id); code == 0 {
+		t.Fatal("foreign owner")
+	}
+	exec("UPDATE mindlink_owner_barriers SET read_enabled=FALSE")
+	if code, _, _ := RemoveOwnerDM(ctx, id); code == 0 {
+		t.Fatal("revoked owner")
+	}
+	exec("UPDATE mindlink_owner_barriers SET read_enabled=TRUE")
+	for i := 0; i < 2; i++ {
+		code, row, changed := RemoveOwnerDM(ctx, id)
+		if code != 0 || changed != (i == 0) || row.GetTargetId() != target || row.GetBusiness().GetBusinessId() != id || row.GetIsDelete() != 1 {
+			t.Fatal(code, row)
+		}
+		var hidden bool
+		if err := db.QueryRow("SELECT is_deleted FROM conversations WHERE app_key='list-app' AND user_id='42' AND target_id=?", target).Scan(&hidden); err != nil || !hidden {
+			t.Fatal(hidden, err)
+		}
+	}
+}

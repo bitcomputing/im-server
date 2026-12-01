@@ -15,9 +15,11 @@ mindlink:
         - operations.query
         - messages.query
         - history.read
+        - owner_dm.visibility.list
       mutation_operations:
         - principals.ensure
         - principals.disable
+        - owner_dm.visibility.set
         - conversation.ensure
         - conversation.cancel
         - messages.send
