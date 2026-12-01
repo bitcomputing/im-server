@@ -8,6 +8,7 @@ import (
 	"im-server/commons/configures"
 	"im-server/commons/mindlink"
 	"net/http"
+	"slices"
 	"time"
 )
 
@@ -25,13 +26,16 @@ func NewMindlinkHTTP(cfg configures.MindlinkConfig, db *sql.DB) (http.Handler, e
 		if err != nil || len(key) != ed25519.PublicKeySize || base64.StdEncoding.EncodeToString(key) != item.PublicKey || len(item.Issuer) > 1024 {
 			return closed, mindlink.ErrInvalidRequest
 		}
+		// Previously deployed configurations may still list the removed HTTP read operations.
+		item.QueryOperations = slices.DeleteFunc(slices.Clone(item.QueryOperations), func(op string) bool { return op == "conversation_seen.query" })
+		item.MutationOperations = slices.DeleteFunc(slices.Clone(item.MutationOperations), func(op string) bool { return op == "conversation_seen.advance" })
 		for _, op := range item.QueryOperations {
-			if op != "operations.query" && op != mindlink.OperationMessageQuery && op != mindlink.OperationHistoryRead && op != mindlink.OperationSeenQuery && op != mindlink.OperationOwnerDMHidden {
+			if op != "operations.query" && op != mindlink.OperationMessageQuery && op != mindlink.OperationHistoryRead && op != mindlink.OperationOwnerDMHidden {
 				return closed, mindlink.ErrInvalidRequest
 			}
 		}
 		for _, op := range item.MutationOperations {
-			if op != mindlink.OperationPrincipalDisable && op != mindlink.OperationPrincipalEnsure && op != mindlink.OperationConversationEnsure && op != mindlink.OperationConversationCancel && op != mindlink.OperationMessageSend && op != mindlink.OperationSeenAdvance && op != mindlink.OperationOwnerDMVisibility && op != mindlink.OperationStationStopped {
+			if op != mindlink.OperationPrincipalDisable && op != mindlink.OperationPrincipalEnsure && op != mindlink.OperationConversationEnsure && op != mindlink.OperationConversationCancel && op != mindlink.OperationMessageSend && op != mindlink.OperationOwnerDMVisibility && op != mindlink.OperationStationStopped {
 				return closed, mindlink.ErrInvalidRequest
 			}
 		}
@@ -55,7 +59,7 @@ func NewMindlinkHTTP(cfg configures.MindlinkConfig, db *sql.DB) (http.Handler, e
 		if err != nil {
 			return closed, err
 		}
-		return h.WithVisibilityOwner(cfg.VisibilityOwner).WithNativeRead(nativeMindlinkRead), nil
+		return h.WithVisibilityOwner(cfg.VisibilityOwner), nil
 	}
-	return mindlink.NewPolicyHTTP(v, db).WithVisibilityOwner(cfg.VisibilityOwner).WithNativeRead(nativeMindlinkRead), nil
+	return mindlink.NewPolicyHTTP(v, db).WithVisibilityOwner(cfg.VisibilityOwner), nil
 }

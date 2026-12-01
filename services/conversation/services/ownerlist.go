@@ -30,7 +30,6 @@ func ownerListRows(ctx context.Context, target string, kinds ...string) ([]*pbob
 	const scope = " FROM mindlink_conversations m JOIN mindlink_owner_barriers b ON b.environment=m.environment AND b.tenant_id=m.tenant_id AND b.appkey=m.appkey AND b.owner_id=m.owner_id "
 	const allowed = " WHERE m.appkey=? AND BINARY m.owner_im_id=BINARY ? AND b.read_enabled AND b.list_projection_ready "
 	var result []*pbobjs.Conversation
-	var positions []int64
 	var ready bool
 	err := dbcommons.GetDb().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Raw("SELECT EXISTS(SELECT 1"+scope+allowed+")", app, owner).Scan(&ready).Error; err != nil || !ready {
@@ -54,9 +53,8 @@ func ownerListRows(ctx context.Context, target string, kinds ...string) ([]*pbob
 			filter += " AND m.kind IN ?"
 			args = append(args, kinds)
 		}
-		rows, err := tx.Raw("SELECT m.kind,m.conversation_id,m.members_json,m.state,b.write_enabled,c.target_id,c.channel_type,c.sort_time,c.sync_time,c.is_top,c.top_updated_time,c.undisturb_type,c.latest_unread_msg_index,c.latest_read_msg_index,COALESCE(s.seen_seq,0)"+scope+
-			" JOIN conversations c ON c.app_key=m.native_appkey AND BINARY c.user_id=BINARY m.owner_im_id AND BINARY c.target_id=BINARY m.native_target_id AND c.channel_type=m.channel_type AND c.sub_channel='' AND c.is_deleted=0 "+
-			" LEFT JOIN conversation_seen s ON s.app_key=c.app_key AND BINARY s.user_id=BINARY c.user_id AND BINARY s.target_id=BINARY c.target_id AND s.channel_type=c.channel_type AND s.sub_channel='' "+allowed+
+		rows, err := tx.Raw("SELECT m.kind,m.conversation_id,m.members_json,m.state,b.write_enabled,c.target_id,c.channel_type,c.sort_time,c.sync_time,c.is_top,c.top_updated_time,c.undisturb_type,c.latest_unread_msg_index,c.latest_read_msg_index"+scope+
+			" JOIN conversations c ON c.app_key=m.native_appkey AND BINARY c.user_id=BINARY m.owner_im_id AND BINARY c.target_id=BINARY m.native_target_id AND c.channel_type=m.channel_type AND c.sub_channel='' AND c.is_deleted=0 "+allowed+
 			" AND m.state IN ('active','disabled') AND (m.channel_type=1 OR EXISTS (SELECT 1 FROM groupmembers g WHERE g.app_key=c.app_key AND BINARY g.group_id=BINARY c.target_id AND BINARY g.member_id=BINARY c.user_id))"+filter, args...).Rows()
 		if err != nil {
 			return err
@@ -68,8 +66,7 @@ func ownerListRows(ctx context.Context, target string, kinds ...string) ([]*pbob
 			var members []byte
 			var state string
 			var writeEnabled bool
-			var seen int64
-			if err := rows.Scan(&b.Type, &b.BusinessId, &members, &state, &writeEnabled, &r.TargetId, &r.ChannelType, &r.SortTime, &r.SyncTime, &r.IsTop, &r.TopUpdatedTime, &r.UndisturbType, &r.LatestUnreadIndex, &r.LatestReadIndex, &seen); err != nil {
+			if err := rows.Scan(&b.Type, &b.BusinessId, &members, &state, &writeEnabled, &r.TargetId, &r.ChannelType, &r.SortTime, &r.SyncTime, &r.IsTop, &r.TopUpdatedTime, &r.UndisturbType, &r.LatestUnreadIndex, &r.LatestReadIndex); err != nil {
 				return err
 			}
 			b.ReadOnly = !writeEnabled || state == "disabled" || b.Type == "avatar_pair_group"
@@ -93,7 +90,6 @@ func ownerListRows(ctx context.Context, target string, kinds ...string) ([]*pbob
 			}
 			r.UnreadCount = max(0, r.LatestUnreadIndex-r.LatestReadIndex)
 			result = append(result, r)
-			positions = append(positions, seen)
 		}
 		if err := rows.Err(); err != nil {
 			return err
@@ -101,15 +97,7 @@ func ownerListRows(ctx context.Context, target string, kinds ...string) ([]*pbob
 		if err := rows.Close(); err != nil {
 			return err
 		}
-		for i, r := range result {
-			if positions[i] > 0 && r.UnreadCount > 0 {
-				index, err := (dbs.SeenDao{DB: tx}).OwnerReadIndex(app, owner, r.TargetId, r.ChannelType, positions[i])
-				if err != nil {
-					return err
-				}
-				r.LatestReadIndex = max(r.LatestReadIndex, min(index, r.LatestUnreadIndex))
-				r.UnreadCount = max(0, r.LatestUnreadIndex-r.LatestReadIndex)
-			}
+		for _, r := range result {
 			last, err := (dbs.SeenDao{DB: tx}).LatestPreview(app, owner, r.TargetId, "", r.ChannelType)
 			if err != nil {
 				return err

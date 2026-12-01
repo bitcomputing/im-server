@@ -22,16 +22,18 @@ message ConverSeenState {
   bool has_new = 3;
 }
 
-// The SDK addresses the owner's business conversation. IM resolves its native group.
-message OwnerPairReadReq {
+// The SDK addresses the owner's business conversation. IM resolves its native channel.
+message OwnerConversationReadReq {
   string conversation_id = 1;
   string seen_seq = 2;
 }
 
-message OwnerPairReadResp {
+message OwnerConversationReadResp {
   string conversation_id = 1;
-  string group_id = 2;
+  string target_id = 2;
   string seen_seq = 3;
   string latest_seq = 4;
   int64 read_index = 5;
+  string kind = 6;
+  ChannelType channel_type = 7;
 }

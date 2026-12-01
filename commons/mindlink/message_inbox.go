@@ -180,7 +180,7 @@ func (v *Verifier) MaterializeOwnerInbox(ctx context.Context, db *sql.DB, id str
 		return false, err
 	}
 	var readIndex int64
-	if p.kind == "avatar_pair_group" {
+	if !down.IsSend && down.Flags&2 != 0 {
 		var seen int64
 		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seen_seq),0) FROM conversation_seen WHERE app_key=? AND user_id=? AND target_id=? AND channel_type=? AND sub_channel=''`, c.AppKey, p.ownerIM, p.native, native.ChannelType).Scan(&seen); err != nil {
 			return false, err

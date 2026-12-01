@@ -15,7 +15,6 @@ mindlink:
         - operations.query
         - messages.query
         - history.read
-        - conversation_seen.query
       mutation_operations:
         - principals.ensure
         - principals.disable
@@ -23,7 +22,6 @@ mindlink:
         - conversation.cancel
         - messages.send
         - stations.stopped
-        - conversation_seen.advance
   disable_authority_source:
     enabled: false
     program: /opt/mindlink-authority
