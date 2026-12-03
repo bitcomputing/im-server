@@ -1,0 +1,19 @@
+{
+  "nodeName": "jim-pre-1",
+  "nodeHost": "127.0.0.1",
+  "msgStoreEngine": "mysql",
+  "log": {"logPath": "./logs", "logName": "jim-info"},
+  "kvdb": {"isOpen": true},
+  "mysql": {
+    "user": "im_pre",
+    "password": "",
+    "address": "REPLACE_WITH_VERIFIED_PRE_HOST:3306",
+    "name": "im_pre",
+    "debug": false
+  },
+  "connectManager": {"wsPort": 9003},
+  "apiGateway": {"httpPort": 9001},
+  "navGateway": {"httpPort": 9002},
+  "adminGateway": {"httpPort": 8090},
+  "imApiDomain": "http://127.0.0.1:9001"
+}
