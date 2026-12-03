@@ -269,10 +269,14 @@ func TestMySQLReliableDMUsesNativeReceiverHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	v, a := currentMessageProof(t, "B")
-	if result, err := v.SendMessage(context.Background(), db, a); result != nil || !errors.Is(err, ErrForbidden) {
-		t.Fatalf("recipient requires friendship: %v", err)
+	// The verified owner/avatar binding permits this DM without social friendship.
+	if _, err := db.Exec(`INSERT INTO blocks(app_key,user_id,block_user_id) VALUES('fixture-app',?,?)`, b.OwnerIMID, b.Members[1].PrincipalID); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO friendrels(app_key,user_id,friend_id) VALUES('fixture-app',?,?)`, b.OwnerIMID, b.Members[1].PrincipalID); err != nil {
+	if result, err := v.SendMessage(context.Background(), db, a); result != nil || !errors.Is(err, ErrForbidden) {
+		t.Fatalf("blocked avatar delivered to owner: %v", err)
+	}
+	if _, err := db.Exec(`DELETE FROM blocks WHERE app_key='fixture-app' AND user_id=? AND block_user_id=?`, b.OwnerIMID, b.Members[1].PrincipalID); err != nil {
 		t.Fatal(err)
 	}
 	first, err := v.SendMessage(context.Background(), db, a)
@@ -292,6 +296,20 @@ func TestMySQLReliableDMUsesNativeReceiverHistory(t *testing.T) {
 	var down pbobjs.DownMsg
 	if proto.Unmarshal(raw, &down) != nil || sender != native.SenderPrincipalID || receiver != native.TargetPrincipalID || conver != native.ConversationID || down.TargetId != sender || down.IsSend || down.Flags != 10 {
 		t.Fatal("private history must preserve native receiver-view payload")
+	}
+	ownerVerifier, owner := currentMessageProof(t, "owner")
+	owner = changedMessageProof(t, ownerVerifier, owner, func(body *MessageSendRequest, c *Claims) {
+		c.JTI = strings.Repeat("3", 64)
+		c.OperationID, c.RequestID = strings.Repeat("1", 64), strings.Repeat("2", 64)
+		body.OperationID, body.RequestID = c.OperationID, c.RequestID
+	})
+	reply, err := ownerVerifier.SendMessage(context.Background(), db, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	native.SenderPrincipalID, native.TargetPrincipalID = native.TargetPrincipalID, native.SenderPrincipalID
+	if _, err := ownerVerifier.ValidateMessageSendResult(owner, reply.Result, native); err != nil {
+		t.Fatal(err)
 	}
 }
 
