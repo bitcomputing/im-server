@@ -6,6 +6,7 @@ import (
 	"im-server/commons/bases"
 	"im-server/commons/errs"
 	"im-server/commons/gmicro/actorsystem"
+	"im-server/commons/mindlink"
 	"im-server/commons/pbdefines/pbobjs"
 	"im-server/services/commonservices"
 	"im-server/services/commonservices/friendcache"
@@ -25,15 +26,26 @@ func (actor *UpstreamActor) OnReceive(ctx context.Context, input proto.Message) 
 		userId := rpcMsg.TargetId
 		targetId := rpcMsg.RequesterId
 		realMethod := rpcMsg.ExtParams[commonservices.RpcExtKey_RealMethod]
-		users := []string{userId}
-		var groups []string
+		var code errs.IMErrorCode
 		switch realMethod {
-		case "p_msg", "imp_pri_msg", "s_msg":
-			users = append(users, targetId)
-		case "g_msg", "imp_grp_msg":
-			groups = append(groups, targetId)
+		case "p_msg":
+			_, _, authErr := bases.CheckOrAuthorizeOwner(ctx, appkey, userId, targetId, pbobjs.ChannelType_Private, mindlink.OwnerAccessSend)
+			code = bases.NativePolicyCode(authErr)
+		case "g_msg":
+			_, _, authErr := bases.CheckOrAuthorizeOwner(ctx, appkey, userId, targetId, pbobjs.ChannelType_Group, mindlink.OwnerAccessSend)
+			code = bases.NativePolicyCode(authErr)
+		default:
+			users := []string{userId}
+			var groups []string
+			switch realMethod {
+			case "imp_pri_msg", "s_msg":
+				users = append(users, targetId)
+			case "imp_grp_msg":
+				groups = append(groups, targetId)
+			}
+			code = bases.NativePolicyCode(bases.CheckNativeIdentities(ctx, appkey, users, groups))
 		}
-		if code := bases.NativePolicyCode(bases.CheckNativeIdentities(ctx, appkey, users, groups)); code != errs.IMErrorCode_SUCCESS {
+		if code != errs.IMErrorCode_SUCCESS {
 			if actor.Sender != nil {
 				actor.Sender.Tell(&pbobjs.RpcMessageWraper{RpcMsgType: pbobjs.RpcMsgType_UserPubAck, ResultCode: int32(code), AppKey: appkey, Session: rpcMsg.Session, ReqIndex: rpcMsg.ReqIndex, Qos: rpcMsg.Qos, Method: rpcMsg.Method, SourceMethod: rpcMsg.SourceMethod, RequesterId: rpcMsg.RequesterId, TargetId: rpcMsg.TargetId, PublishType: rpcMsg.PublishType}, actorsystem.NoSender)
 			}

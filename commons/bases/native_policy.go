@@ -43,6 +43,78 @@ func CheckNativeMessage(ctx context.Context, appkey string, msg proto.Message, u
 	return CheckNativeIdentities(ctx, appkey, users, groups)
 }
 
+func AuthorizeOwnerConversation(ctx context.Context, appkey, requester, target string, channelType pbobjs.ChannelType, action mindlink.OwnerAccessAction) (*mindlink.OwnerConversationAccess, error) {
+	if ctx == nil {
+		return nil, mindlink.ErrInvalidRequest
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return nativePolicy.Load().AuthorizeOwnerConversation(ctx, appkey, requester, target, int32(channelType), action)
+}
+
+// CheckOrAuthorizeOwner allows ordinary conversations unchanged, while permitting
+// Mindlink conversations only for their authenticated owner under the given action.
+func CheckOrAuthorizeOwner(ctx context.Context, appkey, requester, target string, channelType pbobjs.ChannelType, action mindlink.OwnerAccessAction) (bool, *mindlink.OwnerConversationAccess, error) {
+	var users, groups []string
+	if requester != "" {
+		users = append(users, requester)
+	}
+	if channelType == pbobjs.ChannelType_Group {
+		if target != "" {
+			groups = append(groups, target)
+		}
+	} else if channelType == pbobjs.ChannelType_Private || channelType == pbobjs.ChannelType_System {
+		if target != "" {
+			users = append(users, target)
+		}
+	}
+	err := CheckNativeIdentities(ctx, appkey, users, groups)
+	if err == nil {
+		return false, nil, nil
+	}
+	if !errors.Is(err, mindlink.ErrForbidden) {
+		return false, nil, err
+	}
+	access, authErr := AuthorizeOwnerConversation(ctx, appkey, requester, target, channelType, action)
+	if authErr != nil {
+		return true, nil, authErr
+	}
+	return true, access, nil
+}
+
+// CheckOrAuthorizeOwnerPrincipal checks if targetUserID is a Mindlink avatar principal.
+// Ordinary users return (false, nil). Mindlink principals are authorized only for their owner.
+func CheckOrAuthorizeOwnerPrincipal(ctx context.Context, appkey, requester, targetUserID string) (bool, error) {
+	if targetUserID == "" {
+		return false, nil
+	}
+	err := CheckNativeIdentities(ctx, appkey, []string{targetUserID}, nil)
+	if err == nil {
+		return false, nil
+	}
+	if !errors.Is(err, mindlink.ErrForbidden) {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if authErr := nativePolicy.Load().AuthorizeOwnerPrincipal(ctx, appkey, requester, targetUserID); authErr != nil {
+		return true, authErr
+	}
+	return true, nil
+}
+
+// CheckMindlinkMessagePayload verifies that nested identities inside a Mindlink
+// message (mentions, quotes, merged msgs) cannot reference foreign Mindlink accounts.
+func CheckMindlinkMessagePayload(ctx context.Context, appkey, owner, target string, channelType pbobjs.ChannelType, msg proto.Message) error {
+	if ctx == nil || msg == nil || !msg.ProtoReflect().IsValid() {
+		return mindlink.ErrInvalidRequest
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	users, groups := appendNativeIdentities(msg.ProtoReflect(), nil, nil)
+	return nativePolicy.Load().CheckOwnerMessageIdentities(ctx, appkey, owner, target, int32(channelType), users, groups)
+}
+
 // FilterNativeMessages classifies only supplied selectors; callers must load actual
 // history/mentions and check requester/final authority separately.
 func FilterNativeMessages(ctx context.Context, appkey string, messages []proto.Message) ([]bool, error) {
@@ -210,12 +282,113 @@ func normalizedNativeField(field protoreflect.FieldDescriptor) string {
 	return strings.ReplaceAll(strings.ToLower(string(field.Name())), "_", "")
 }
 
+func isAuthorizedOwnerNativeRoute(ctx context.Context, msg proto.Message, service string) bool {
+	requester := GetRequesterIdFromCtx(ctx)
+	if requester == "" || msg == nil {
+		return false
+	}
+	method := GetMethodFromCtx(ctx)
+	rpcKind := GetRpcTypeFromCtx(ctx)
+	switch service {
+	case "conversation":
+		if rpcKind == pbobjs.RpcMsgType_QueryMsg {
+			switch method {
+			case "qry_conver":
+				req, ok := msg.(*pbobjs.QryConverReq)
+				return ok && req != nil && len(req.UserIds) == 0 && req.SubChannel == "" && req.TargetId != "" && GetTargetIdFromCtx(ctx) == requester
+			case "qry_convers":
+				req, ok := msg.(*pbobjs.QryConversationsReq)
+				return ok && req != nil && req.OwnerBusinessList && GetTargetIdFromCtx(ctx) == requester
+			case "undisturb_convers":
+				_, ok := msg.(*pbobjs.UndisturbConversReq)
+				return ok && GetTargetIdFromCtx(ctx) == requester
+			case "clear_unread":
+				_, ok := msg.(*pbobjs.ClearUnreadReq)
+				return ok && GetTargetIdFromCtx(ctx) == requester
+			case "del_convers", "top_convers", "mark_unread":
+				_, ok := msg.(*pbobjs.ConversationsReq)
+				return ok && GetTargetIdFromCtx(ctx) == requester
+			}
+		}
+		if method == "add_conver" && rpcKind == pbobjs.RpcMsgType_ServerPub {
+			conver, ok := msg.(*pbobjs.Conversation)
+			return ok && conver != nil && conver.Msg != nil && GetTargetIdFromCtx(ctx) == requester && len(GetTargetIdsFromCtx(ctx)) == 0
+		}
+	case "usermanager":
+		if method == "qry_user_info" && rpcKind == pbobjs.RpcMsgType_QueryMsg {
+			req, ok := msg.(*pbobjs.UserIdReq)
+			return ok && req != nil && req.UserId != ""
+		}
+	case "message":
+		switch method {
+		case "p_msg":
+			_, ok := msg.(*pbobjs.UpMsg)
+			return ok && rpcKind == pbobjs.RpcMsgType_UserPub && GetTargetIdFromCtx(ctx) != ""
+		case "sendbox":
+			_, ok := msg.(*pbobjs.DownMsg)
+			return ok && rpcKind == pbobjs.RpcMsgType_ServerPub && GetTargetIdFromCtx(ctx) == requester
+		case "msg_ack":
+			return GetTargetIdFromCtx(ctx) == requester
+		}
+	case "group":
+		switch method {
+		case "g_msg":
+			_, ok := msg.(*pbobjs.UpMsg)
+			return ok && rpcKind == pbobjs.RpcMsgType_UserPub && GetTargetIdFromCtx(ctx) != ""
+		case "qry_group_info":
+			req, ok := msg.(*pbobjs.GroupInfoReq)
+			return ok && req != nil && rpcKind == pbobjs.RpcMsgType_QueryMsg && req.GroupId != ""
+		case "qry_grp_member_settings":
+			req, ok := msg.(*pbobjs.QryGrpMemberSettingsReq)
+			return ok && req != nil && rpcKind == pbobjs.RpcMsgType_QueryMsg && req.MemberId == requester
+		}
+	case "historymsg":
+		switch method {
+		case "qry_hismsgs":
+			req, ok := msg.(*pbobjs.QryHisMsgsReq)
+			return ok && req != nil && rpcKind == pbobjs.RpcMsgType_QueryMsg && req.SubChannel == ""
+		case "qry_hismsg_by_ids":
+			req, ok := msg.(*pbobjs.QryHisMsgByIdsReq)
+			return ok && req != nil && rpcKind == pbobjs.RpcMsgType_QueryMsg && req.SubChannel == ""
+		case "qry_first_unread_msg":
+			req, ok := msg.(*pbobjs.QryFirstUnreadMsgReq)
+			return ok && req != nil && rpcKind == pbobjs.RpcMsgType_QueryMsg && req.SubChannel == ""
+		case "add_hismsg":
+			req, ok := msg.(*pbobjs.AddHisMsgReq)
+			return ok && req != nil && rpcKind == pbobjs.RpcMsgType_ServerPub && req.SenderId == requester
+		}
+	case "subscriptions":
+		if method == "msg_sub" && rpcKind == pbobjs.RpcMsgType_ServerPub {
+			_, ok := msg.(*pbobjs.SubMsgs)
+			return ok
+		}
+	}
+	return false
+}
+
+func isAuthorizedMindlinkPush(ctx context.Context, msg proto.Message, service string) bool {
+	if service != "pushmanager" || GetMethodFromCtx(ctx) != "mindlink_push" || GetRpcTypeFromCtx(ctx) != pbobjs.RpcMsgType_ServerPub {
+		return false
+	}
+	_, ok := msg.(*pbobjs.PushData)
+	return ok
+}
+
 func rejectNativeRequest(ctx context.Context, msg proto.Message, service string, sender actorsystem.ActorRef) bool {
 	kind := GetRpcTypeFromCtx(ctx)
 	if kind != pbobjs.RpcMsgType_UserPub && kind != pbobjs.RpcMsgType_QueryMsg && kind != pbobjs.RpcMsgType_ServerPub && GetMethodFromCtx(ctx) != "msg_ack" {
 		return false
 	}
-	users, groups := nativeRequestIdentities(ctx, msg, service)
+	var users, groups []string
+	if isAuthorizedOwnerNativeRoute(ctx, msg, service) {
+		// Requester must still pass the native fence; target ownership & permission are enforced inside the service handler.
+		users = []string{GetRequesterIdFromCtx(ctx)}
+	} else if isAuthorizedMindlinkPush(ctx, msg, service) {
+		// Authorized Mindlink owner push targets only the real owner; never an avatar principal.
+		users = []string{GetRequesterIdFromCtx(ctx), GetTargetIdFromCtx(ctx)}
+	} else {
+		users, groups = nativeRequestIdentities(ctx, msg, service)
+	}
 	code := NativePolicyCode(CheckNativeIdentities(ctx, GetAppKeyFromCtx(ctx), users, groups))
 	if code == errs.IMErrorCode_SUCCESS {
 		return false

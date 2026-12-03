@@ -3,6 +3,7 @@ package actors
 import (
 	"context"
 	"im-server/commons/bases"
+	"im-server/commons/mindlink"
 	"im-server/commons/pbdefines/pbobjs"
 	"im-server/commons/tools"
 	"im-server/services/commonservices"
@@ -30,13 +31,26 @@ func (actor *SendBoxActor) OnReceive(ctx context.Context, input proto.Message) {
 		if downMsg.SenderId == "" {
 			downMsg.SenderId = bases.GetRequesterIdFromCtx(ctx)
 		}
-		//send to sender's other device
-		services.MsgDirect(ctx, bases.GetRequesterIdFromCtx(ctx), downMsg)
+		appkey := bases.GetAppKeyFromCtx(ctx)
+		requester := bases.GetRequesterIdFromCtx(ctx)
 		if !msgdefines.IsStateMsg(downMsg.Flags) {
-			//save msg to sendbox for sender
-			services.SaveMsg2Sendbox(ctx, bases.GetAppKeyFromCtx(ctx), bases.GetRequesterIdFromCtx(ctx), downMsg)
+			// Authorize and persist before fanning out via MsgDirect to other online devices.
+			if err := services.SaveMsg2Sendbox(ctx, appkey, requester, downMsg); err != nil {
+				return
+			}
+			//send to sender's other device
+			services.MsgDirect(ctx, requester, downMsg)
 			//record conversation for sender
-			commonservices.SaveConversation(ctx, bases.GetRequesterIdFromCtx(ctx), downMsg)
+			commonservices.SaveConversation(ctx, requester, downMsg)
+		} else {
+			action := mindlink.OwnerAccessSend
+			if msgdefines.IsCmdMsg(downMsg.Flags) {
+				action = mindlink.OwnerAccessRead
+			}
+			if _, _, err := bases.CheckOrAuthorizeOwner(ctx, appkey, requester, downMsg.TargetId, downMsg.ChannelType, action); err != nil {
+				return
+			}
+			services.MsgDirect(ctx, requester, downMsg)
 		}
 	} else {
 		logs.WithContext(ctx).Error("input is illigal")

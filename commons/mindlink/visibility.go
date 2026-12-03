@@ -73,7 +73,13 @@ func (v *Verifier) setOwnerDMVisibility(ctx context.Context, db *sql.DB, a *Auth
 		}
 		changed = prev != hidden
 		if changed {
-			if _, err := tx.ExecContext(ctx, "UPDATE conversations SET is_deleted=?,sync_time=GREATEST(sync_time+1,CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS SIGNED))"+where, hidden, b.AppKey, b.RequesterID, b.TargetID); err != nil {
+			var q string
+			if hidden {
+				q = "UPDATE conversations SET is_deleted=1,latest_read_msg_index=GREATEST(latest_read_msg_index,latest_unread_msg_index),unread_tag=0,sync_time=GREATEST(sync_time+1,CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS SIGNED))" + where
+			} else {
+				q = "UPDATE conversations SET is_deleted=0,sync_time=GREATEST(sync_time+1,CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS SIGNED))" + where
+			}
+			if _, err := tx.ExecContext(ctx, q, b.AppKey, b.RequesterID, b.TargetID); err != nil {
 				return nil, ErrUnknownResult
 			}
 		}

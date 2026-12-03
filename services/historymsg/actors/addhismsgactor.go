@@ -24,18 +24,24 @@ func (actor *AddHisMsgActor) OnReceive(ctx context.Context, input proto.Message)
 				subChannel = addHisMsg.Msg.SubChannel
 			}
 			logs.WithContext(ctx).Infof("channel_type:%s\tsender:%s\treceiver:%s\tsub_channel:%s", addHisMsg.ChannelType, addHisMsg.SenderId, addHisMsg.TargetId, subChannel)
-			latestMsg := services.GetLatestMsg(ctx, converId, subChannel, addHisMsg.ChannelType)
-			latestMsg.Update(addHisMsg.Msg)
+			saved := false
 			if addHisMsg.ChannelType == pbobjs.ChannelType_Private {
-				services.SavePrivateHisMsg(ctx, converId, addHisMsg.SenderId, addHisMsg.TargetId, addHisMsg.Msg)
+				saved = services.SavePrivateHisMsg(ctx, converId, addHisMsg.SenderId, addHisMsg.TargetId, addHisMsg.Msg)
 			} else if addHisMsg.ChannelType == pbobjs.ChannelType_Group {
-				services.SaveGroupHisMsg(ctx, converId, addHisMsg.Msg, int(addHisMsg.GroupMemberCount))
+				saved = services.SaveGroupHisMsg(ctx, converId, addHisMsg.Msg, int(addHisMsg.GroupMemberCount))
 			} else if addHisMsg.ChannelType == pbobjs.ChannelType_System {
 				services.SaveSystemHisMsg(ctx, converId, addHisMsg.SenderId, addHisMsg.TargetId, addHisMsg.Msg)
+				saved = true
 			} else if addHisMsg.ChannelType == pbobjs.ChannelType_GroupCast {
 				services.SaveGroupCastHisMsg(ctx, converId, addHisMsg.SenderId, addHisMsg.TargetId, addHisMsg.Msg)
+				saved = true
 			} else if addHisMsg.ChannelType == pbobjs.ChannelType_BroadCast {
 				services.SaveBroadCastHisMsg(ctx, converId, addHisMsg.SenderId, addHisMsg.Msg)
+				saved = true
+			}
+			if saved {
+				latestMsg := services.GetLatestMsg(ctx, converId, subChannel, addHisMsg.ChannelType)
+				latestMsg.Update(addHisMsg.Msg)
 			}
 		}
 	} else {

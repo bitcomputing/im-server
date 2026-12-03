@@ -4,6 +4,7 @@ import (
 	"context"
 	"im-server/commons/bases"
 	"im-server/commons/errs"
+	"im-server/commons/mindlink"
 	"im-server/commons/pbdefines/pbobjs"
 	"im-server/commons/tools"
 	"im-server/services/commonservices"
@@ -18,8 +19,21 @@ func SendGroupMsg(ctx context.Context, upMsg *pbobjs.UpMsg) (errs.IMErrorCode, s
 	appkey := bases.GetAppKeyFromCtx(ctx)
 	groupId := bases.GetTargetIdFromCtx(ctx)
 	senderId := bases.GetRequesterIdFromCtx(ctx)
-	if code := bases.NativePolicyCode(bases.CheckNativeMessage(ctx, appkey, upMsg, []string{senderId}, []string{groupId})); code != errs.IMErrorCode_SUCCESS {
-		return code, "", 0, 0, "", 0, nil
+	isMindlink, access, authErr := bases.CheckOrAuthorizeOwner(ctx, appkey, senderId, groupId, pbobjs.ChannelType_Group, mindlink.OwnerAccessSend)
+	if authErr != nil {
+		return bases.NativePolicyCode(authErr), "", 0, 0, "", 0, nil
+	}
+	if isMindlink {
+		if upMsg == nil || upMsg.SubChannel != "" {
+			return errs.IMErrorCode_MINDLINK_INVALID_REQUEST, "", 0, 0, "", 0, nil
+		}
+		if code := bases.NativePolicyCode(bases.CheckMindlinkMessagePayload(ctx, appkey, senderId, groupId, pbobjs.ChannelType_Group, upMsg)); code != errs.IMErrorCode_SUCCESS {
+			return code, "", 0, 0, "", 0, nil
+		}
+	} else {
+		if code := bases.NativePolicyCode(bases.CheckNativeMessage(ctx, appkey, upMsg, []string{senderId}, []string{groupId})); code != errs.IMErrorCode_SUCCESS {
+			return code, "", 0, 0, "", 0, nil
+		}
 	}
 
 	//statistic
@@ -153,6 +167,9 @@ func SendGroupMsg(ctx context.Context, upMsg *pbobjs.UpMsg) (errs.IMErrorCode, s
 		ToUserIds:         upMsg.ToUserIds,
 		ConverTags:        msgConverCache.ToConverTags(),
 	}
+	if isMindlink && access != nil {
+		downMsg4Sendbox.ConversationBusiness = &pbobjs.ConversationBusiness{Type: access.Kind, BusinessId: access.BusinessID}
+	}
 	commonservices.Save2Sendbox(ctx, downMsg4Sendbox)
 	msglogs.LogMsg(ctx, downMsg4Sendbox)
 
@@ -203,7 +220,7 @@ func SendGroupMsg(ctx context.Context, upMsg *pbobjs.UpMsg) (errs.IMErrorCode, s
 		commonservices.SaveHistoryMsg(ctx, bases.GetRequesterIdFromCtx(ctx), groupId, pbobjs.ChannelType_Group, downMsg, memberCount)
 	}
 
-	if len(memberIds) > 0 {
+	if len(memberIds) > 0 && !isMindlink {
 		//statistic
 		commonservices.ReportDispatchMsg(appkey, pbobjs.ChannelType_Group, int64(len(memberIds)))
 		Dispatch2Message(ctx, groupId, memberIds, downMsg)

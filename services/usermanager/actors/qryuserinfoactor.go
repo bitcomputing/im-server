@@ -20,6 +20,11 @@ type QryUserInfoActor struct {
 func (actor *QryUserInfoActor) OnReceive(ctx context.Context, input proto.Message) {
 	if userIdReq, ok := input.(*pbobjs.UserIdReq); ok {
 		appkey := bases.GetAppKeyFromCtx(ctx)
+		if _, authErr := bases.CheckOrAuthorizeOwnerPrincipal(ctx, appkey, bases.GetRequesterIdFromCtx(ctx), userIdReq.UserId); authErr != nil {
+			queryAck := bases.CreateQueryAckWraper(ctx, bases.NativePolicyCode(authErr), nil)
+			actor.Sender.Tell(queryAck, actorsystem.NoSender)
+			return
+		}
 		if len(userIdReq.AttTypes) <= 0 {
 			userIdReq.AttTypes = append(userIdReq.AttTypes, int32(commonservices.AttItemType_Att))
 		}

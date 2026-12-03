@@ -9,6 +9,8 @@ import (
 	"im-server/commons/configures"
 	"im-server/commons/mindlink"
 	conversation "im-server/services/conversation/services"
+	groupservices "im-server/services/group/services"
+	userservices "im-server/services/usermanager/services"
 	"net/http"
 	"slices"
 	"time"
@@ -50,6 +52,14 @@ func NewMindlinkHTTP(cfg configures.MindlinkConfig, db *sql.DB) (http.Handler, e
 	if db == nil {
 		return closed, mindlink.ErrNotReady
 	}
+	mindlink.SetCacheInvalidator(func(appkey, userID, groupID string) {
+		if userID != "" {
+			userservices.InvalidateUserCache(appkey, userID)
+		}
+		if groupID != "" {
+			groupservices.InvalidateGroupCaches(appkey, groupID)
+		}
+	})
 	notify := func(app, owner, target string, hidden bool) {
 		conversation.NotifyOwnerDMVisibility(bases.CreateRpcCtx(app, owner), owner, target, hidden)
 	}

@@ -7,6 +7,7 @@ import (
 	"im-server/commons/bases"
 	"im-server/commons/errs"
 	"im-server/commons/gmicro/actorsystem"
+	"im-server/commons/mindlink"
 	"im-server/commons/pbdefines/pbobjs"
 	"im-server/commons/tools"
 	"im-server/services/commonservices"
@@ -22,8 +23,21 @@ import (
 
 func SendPrivateMsg(ctx context.Context, senderId, receiverId string, upMsg *pbobjs.UpMsg) (errs.IMErrorCode, string, int64, int64, string, *pbobjs.DownMsg) {
 	appkey := bases.GetAppKeyFromCtx(ctx)
-	if code := bases.NativePolicyCode(bases.CheckNativeMessage(ctx, appkey, upMsg, []string{senderId, receiverId}, nil)); code != errs.IMErrorCode_SUCCESS {
-		return code, "", 0, 0, "", nil
+	isMindlink, access, authErr := bases.CheckOrAuthorizeOwner(ctx, appkey, senderId, receiverId, pbobjs.ChannelType_Private, mindlink.OwnerAccessSend)
+	if authErr != nil {
+		return bases.NativePolicyCode(authErr), "", 0, 0, "", nil
+	}
+	if isMindlink {
+		if upMsg == nil || upMsg.SubChannel != "" {
+			return errs.IMErrorCode_MINDLINK_INVALID_REQUEST, "", 0, 0, "", nil
+		}
+		if code := bases.NativePolicyCode(bases.CheckMindlinkMessagePayload(ctx, appkey, senderId, receiverId, pbobjs.ChannelType_Private, upMsg)); code != errs.IMErrorCode_SUCCESS {
+			return code, "", 0, 0, "", nil
+		}
+	} else {
+		if code := bases.NativePolicyCode(bases.CheckNativeMessage(ctx, appkey, upMsg, []string{senderId, receiverId}, nil)); code != errs.IMErrorCode_SUCCESS {
+			return code, "", 0, 0, "", nil
+		}
 	}
 	converId := commonservices.GetConversationId(senderId, receiverId, pbobjs.ChannelType_Private)
 	//statistic
@@ -49,7 +63,7 @@ func SendPrivateMsg(ctx context.Context, senderId, receiverId string, upMsg *pbo
 		msgId := tools.GenerateMsgId(sendTime, int32(pbobjs.ChannelType_Private), converId)
 		return errs.IMErrorCode_SUCCESS, msgId, sendTime, 0, upMsg.ClientUid, nil
 	}
-	if senderId != receiverId {
+	if senderId != receiverId && !isMindlink {
 		//check block user
 		blockUser := GetBlockUserItem(appkey, receiverId, senderId)
 		if blockUser.IsBlock {
@@ -126,6 +140,9 @@ func SendPrivateMsg(ctx context.Context, senderId, receiverId string, upMsg *pbo
 		SubChannel:        upMsg.SubChannel,
 		ConverTags:        msgConverCache.ToConverTags(),
 	}
+	if isMindlink && access != nil {
+		downMsg4Sendbox.ConversationBusiness = &pbobjs.ConversationBusiness{Type: access.Kind, BusinessId: access.BusinessID}
+	}
 	commonservices.Save2Sendbox(ctx, downMsg4Sendbox)
 	msglogs.LogMsg(ctx, downMsg4Sendbox)
 
@@ -175,8 +192,8 @@ func SendPrivateMsg(ctx context.Context, senderId, receiverId string, upMsg *pbo
 		commonservices.SaveHistoryMsg(ctx, senderId, receiverId, pbobjs.ChannelType_Private, downMsg, 0)
 	}
 
-	//dispatch to receiver
-	if senderId != receiverId {
+	//dispatch to receiver (internal avatar principals do not connect to IM; they receive via platform subscription)
+	if senderId != receiverId && !isMindlink {
 		dispatchMsg(ctx, receiverId, downMsg)
 		commonservices.ReportDispatchMsg(appkey, pbobjs.ChannelType_Private, 1)
 	}

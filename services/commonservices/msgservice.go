@@ -40,7 +40,7 @@ func Save2Sendbox(ctx context.Context, downMsg *pbobjs.DownMsg) {
 	if !noSendbox {
 		data, _ := tools.PbMarshal(downMsg)
 		bases.UnicastRouteWithNoSender(&pbobjs.RpcMessageWraper{
-			RpcMsgType:   pbobjs.RpcMsgType_UserPub,
+			RpcMsgType:   pbobjs.RpcMsgType_ServerPub,
 			AppKey:       bases.GetAppKeyFromCtx(ctx),
 			Session:      bases.GetSessionFromCtx(ctx),
 			Method:       "sendbox",

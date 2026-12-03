@@ -609,6 +609,10 @@ func converContainsTag(conver *models.Conversation, tag string) bool {
 }
 
 func (uc *UserConversations) ClearTotalUnread() error {
+	return uc.ClearTotalUnreadVisible(nil)
+}
+
+func (uc *UserConversations) ClearTotalUnreadVisible(visible map[string]bool) error {
 	key := getUserConverCacheKey(uc.Appkey, uc.UserId)
 	commitLock := persistLocks.GetLocks(key)
 	commitLock.Lock()
@@ -620,7 +624,11 @@ func (uc *UserConversations) ClearTotalUnread() error {
 		return err
 	}
 
-	for _, conver := range uc.ConverItemMap {
+	for itemKey, conver := range uc.ConverItemMap {
+		if visible != nil && !visible[itemKey] {
+			// Mindlink rows are written directly to MySQL; never overwrite them from stale cache.
+			continue
+		}
 		conver.LatestReadMsgIndex = conver.LatestUnreadMsgIndex
 		conver.UnreadTag = 0
 		conver.MentionInfo = &models.ConverMentionInfo{
@@ -632,7 +640,11 @@ func (uc *UserConversations) ClearTotalUnread() error {
 	// Cache eviction can leave an unflushed conversation absent from both SQL and this map.
 	persistLatest.Range(func(_, value interface{}) bool {
 		pending := value.(*models.Conversation)
-		if pending.AppKey == uc.Appkey && pending.UserId == uc.UserId && uc.ConverItemMap[getConverItemKey(pending.TargetId, pending.SubChannel, pending.ChannelType)] == nil {
+		pendingKey := getConverItemKey(pending.TargetId, pending.SubChannel, pending.ChannelType)
+		if visible != nil && !visible[pendingKey] {
+			return true
+		}
+		if pending.AppKey == uc.Appkey && pending.UserId == uc.UserId && uc.ConverItemMap[pendingKey] == nil {
 			snapshot := *pending
 			snapshot.LatestReadMsgIndex = snapshot.LatestUnreadMsgIndex
 			snapshot.UnreadTag = 0

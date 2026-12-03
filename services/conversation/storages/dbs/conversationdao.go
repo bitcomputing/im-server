@@ -147,7 +147,20 @@ func (conver *ConversationDao) QryConvers(appkey, userId string, startTime int64
 }
 
 func (conver *ConversationDao) ClearTotalUnreadCount(appkey, userId string) error {
-	return dbcommons.GetDb().Exec("UPDATE conversations set latest_read_msg_index=latest_unread_msg_index, latest_read_msg_time =(UNIX_TIMESTAMP(NOW(3)) * 1000), unread_tag=0 where app_key=? and user_id=?", appkey, userId).Error
+	return dbcommons.GetDb().Exec(`UPDATE conversations c
+SET c.latest_read_msg_index=c.latest_unread_msg_index,
+    c.latest_read_msg_time=(UNIX_TIMESTAMP(NOW(3)) * 1000),
+    c.unread_tag=0
+WHERE c.app_key=? AND c.user_id=?
+  AND NOT EXISTS (
+    SELECT 1 FROM mindlink_conversations m
+    WHERE m.native_appkey=c.app_key
+      AND BINARY m.owner_im_id=BINARY c.user_id
+      AND BINARY m.native_target_id=BINARY c.target_id
+      AND m.channel_type=c.channel_type
+      AND c.sub_channel=''
+      AND m.kind='avatar_pair_group'
+  )`, appkey, userId).Error
 }
 
 func parseConverExts(bs []byte) *pbobjs.ConverExts {

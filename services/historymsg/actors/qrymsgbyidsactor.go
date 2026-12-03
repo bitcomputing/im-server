@@ -19,10 +19,12 @@ type QryHistoryMsgByIdsActor struct {
 func (actor *QryHistoryMsgByIdsActor) OnReceive(ctx context.Context, input proto.Message) {
 	if qryHisMsgsReq, ok := input.(*pbobjs.QryHisMsgByIdsReq); ok {
 		logs.WithContext(ctx).Infof("target_id:%s\tchannel_type:%v\tmsg_ids:%v", qryHisMsgsReq.TargetId, qryHisMsgsReq.ChannelType, qryHisMsgsReq.MsgIds)
-		resp := services.QryHisMsgByIds(ctx, qryHisMsgsReq)
-		qryAck := bases.CreateQueryAckWraper(ctx, errs.IMErrorCode_SUCCESS, resp)
+		code, resp := services.QryHisMsgByIds(ctx, qryHisMsgsReq)
+		qryAck := bases.CreateQueryAckWraper(ctx, code, resp)
 		actor.Sender.Tell(qryAck, actorsystem.NoSender)
-		logs.WithContext(ctx).Infof("result:%d", len(resp.Msgs))
+		if resp != nil {
+			logs.WithContext(ctx).Infof("code:%d\tresult:%d", code, len(resp.Msgs))
+		}
 	} else {
 		qryAck := bases.CreateQueryAckWraper(ctx, errs.IMErrorCode_PBILLEGAL, nil)
 		actor.Sender.Tell(qryAck, actorsystem.NoSender)

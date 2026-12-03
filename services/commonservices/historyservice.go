@@ -21,7 +21,7 @@ func SaveHistoryMsg(ctx context.Context, senderId, targetId string, channelType 
 		data, _ := tools.PbMarshal(&addHisMsgReq)
 
 		bases.UnicastRouteWithNoSender(&pbobjs.RpcMessageWraper{
-			RpcMsgType:   pbobjs.RpcMsgType_UserPub,
+			RpcMsgType:   pbobjs.RpcMsgType_ServerPub,
 			AppKey:       bases.GetAppKeyFromCtx(ctx),
 			Session:      bases.GetSessionFromCtx(ctx),
 			Method:       "add_hismsg",

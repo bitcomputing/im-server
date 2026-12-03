@@ -27,6 +27,22 @@ func SendPush(ctx context.Context, userId string, req *pbobjs.PushData) {
 	if bases.CheckNativeMessage(ctx, bases.GetAppKeyFromCtx(ctx), req, []string{userId}, nil) != nil {
 		return
 	}
+	sendPushPayload(ctx, userId, req)
+}
+
+// SendMindlinkPush delivers an authorized owner mobile push (owner_avatar_dm or mindlink_group).
+// Only real owners pass CheckNativeIdentities; internal avatar principals never receive pushes.
+func SendMindlinkPush(ctx context.Context, userId string, req *pbobjs.PushData) {
+	if req == nil || userId == "" {
+		return
+	}
+	if bases.CheckNativeIdentities(ctx, bases.GetAppKeyFromCtx(ctx), []string{userId}, nil) != nil {
+		return
+	}
+	sendPushPayload(ctx, userId, req)
+}
+
+func sendPushPayload(ctx context.Context, userId string, req *pbobjs.PushData) {
 	if req.PushText == "" {
 		return
 	}

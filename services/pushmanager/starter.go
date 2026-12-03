@@ -19,6 +19,9 @@ func (manager *PushManager) RegisterActors(register gmicro.IActorRegister) {
 	register.RegisterActor("push", func() actorsystem.IUntypedActor {
 		return bases.BaseProcessActor(&actors.PushActor{}, serviceName)
 	})
+	register.RegisterActor("mindlink_push", func() actorsystem.IUntypedActor {
+		return bases.BaseProcessActor(&actors.MindlinkPushActor{}, serviceName)
+	})
 	register.RegisterActor("reg_push_token", func() actorsystem.IUntypedActor {
 		return bases.BaseProcessActor(&actors.RegPushTokenActor{}, serviceName)
 	})

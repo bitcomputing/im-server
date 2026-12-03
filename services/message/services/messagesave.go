@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"im-server/commons/bases"
 	"im-server/commons/configures"
+	"im-server/commons/mindlink"
 	"im-server/commons/pbdefines/pbobjs"
 	"im-server/commons/tools"
 	"im-server/services/commonservices"
@@ -75,8 +76,25 @@ func SaveMsg2Inbox(appkey, receiverId string, msg *pbobjs.DownMsg) error {
 }
 
 func SaveMsg2Sendbox(ctx context.Context, appkey, senderId string, msg *pbobjs.DownMsg) error {
-	if err := bases.CheckNativeMessage(ctx, appkey, msg, []string{senderId}, nil); err != nil {
-		return err
+	action := mindlink.OwnerAccessSend
+	if msg != nil && msgdefines.IsCmdMsg(msg.Flags) {
+		action = mindlink.OwnerAccessRead
+	}
+	if msg == nil {
+		return mindlink.ErrInvalidRequest
+	}
+	isMindlink, _, authErr := bases.CheckOrAuthorizeOwner(ctx, appkey, senderId, msg.TargetId, msg.ChannelType, action)
+	if authErr != nil {
+		return authErr
+	}
+	if isMindlink {
+		if err := bases.CheckMindlinkMessagePayload(ctx, appkey, senderId, msg.TargetId, msg.ChannelType, msg); err != nil {
+			return err
+		}
+	} else {
+		if err := bases.CheckNativeMessage(ctx, appkey, msg, []string{senderId}, nil); err != nil {
+			return err
+		}
 	}
 	if appkey == "" {
 		err := fmt.Errorf("refuse to store sendbox message with empty appkey, sender_id:%s msg_id:%s", senderId, msg.MsgId)

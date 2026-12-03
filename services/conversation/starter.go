@@ -13,15 +13,6 @@ var serviceName string = "conversation"
 type ConversationManager struct{}
 
 func (manager *ConversationManager) RegisterActors(register gmicro.IActorRegister) {
-	register.RegisterActor("owner_dm_remove", func() actorsystem.IUntypedActor {
-		return bases.BaseProcessActor(&actors.RemoveOwnerDMActor{}, serviceName)
-	})
-	register.RegisterActor("owner_conversation_read", func() actorsystem.IUntypedActor {
-		return bases.BaseProcessActor(&actors.OwnerConversationReadActor{}, serviceName)
-	})
-	register.RegisterActor("owner_pair_read", func() actorsystem.IUntypedActor {
-		return bases.BaseProcessActor(&actors.OwnerConversationReadActor{}, serviceName)
-	})
 	register.RegisterActor("qry_conver_seen", func() actorsystem.IUntypedActor {
 		return bases.BaseProcessActor(&actors.QryConverSeenActor{}, serviceName)
 	})

@@ -119,6 +119,13 @@ func init() {
 	userLocks = tools.NewSegmentatedLocks(512)
 }
 
+func InvalidateUserCache(appkey, userId string) {
+	if appkey == "" || userId == "" {
+		return
+	}
+	userCache.Remove(strings.Join([]string{appkey, userId}, "_"))
+}
+
 func AddUser(ctx context.Context, userId, nickname, userPortrait string, extFields []*pbobjs.KvItem, settings []*pbobjs.KvItem, userType pbobjs.UserType) errs.IMErrorCode {
 	appkey := bases.GetAppKeyFromCtx(ctx)
 	key := strings.Join([]string{appkey, userId}, "_")

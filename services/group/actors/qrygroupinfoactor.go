@@ -5,6 +5,7 @@ import (
 	"im-server/commons/bases"
 	"im-server/commons/errs"
 	"im-server/commons/gmicro/actorsystem"
+	"im-server/commons/mindlink"
 	"im-server/commons/pbdefines/pbobjs"
 	"im-server/services/commonservices/logs"
 	"im-server/services/group/services"
@@ -19,6 +20,11 @@ type QryGroupInfoActor struct {
 func (actor *QryGroupInfoActor) OnReceive(ctx context.Context, input proto.Message) {
 	if req, ok := input.(*pbobjs.GroupInfoReq); ok {
 		logs.WithContext(ctx).Infof("group_id:%s", req.GroupId)
+		if _, _, authErr := bases.CheckOrAuthorizeOwner(ctx, bases.GetAppKeyFromCtx(ctx), bases.GetRequesterIdFromCtx(ctx), req.GroupId, pbobjs.ChannelType_Group, mindlink.OwnerAccessRead); authErr != nil {
+			ack := bases.CreateQueryAckWraper(ctx, bases.NativePolicyCode(authErr), nil)
+			actor.Sender.Tell(ack, actorsystem.NoSender)
+			return
+		}
 		code, info := services.QryGroupInfo(ctx, req)
 		ack := bases.CreateQueryAckWraper(ctx, code, info)
 		actor.Sender.Tell(ack, actorsystem.NoSender)

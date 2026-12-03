@@ -44,7 +44,7 @@ func (v *Verifier) transactConversationEnsure(ctx context.Context, db *sql.DB, a
 	if b.Kind == "owner_avatar_dm" {
 		channel = 1
 	}
-	return v.Transact(ctx, db, auth, func(tx *sql.Tx, c Claims, replayed bool) error {
+	res, err := v.Transact(ctx, db, auth, func(tx *sql.Tx, c Claims, replayed bool) error {
 		var read, write bool
 		err := tx.QueryRowContext(ctx, `SELECT read_enabled,write_enabled FROM mindlink_owner_barriers WHERE environment=? AND tenant_id=? AND appkey=? AND owner_id=? FOR UPDATE`, c.Environment, c.TenantID, c.AppKey, c.OwnerID).Scan(&read, &write)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -193,4 +193,8 @@ func (v *Verifier) transactConversationEnsure(ctx context.Context, db *sql.DB, a
 		}
 		return v.operationReceipt(ctx, tx, c, 0, desired)
 	})
+	if err == nil && res != nil && channel == 2 {
+		invalidateNativeCache(auth.claims.AppKey, "", b.NativeTargetID)
+	}
+	return res, err
 }

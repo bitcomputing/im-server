@@ -19,6 +19,15 @@ func init() {
 	groupMembersCache = caches.NewLruCacheWithAddReadTimeout("grpmembers_cache", 10000, nil, 8*time.Minute, 10*time.Minute)
 }
 
+func InvalidateGroupCaches(appkey, groupId string) {
+	if appkey == "" || groupId == "" {
+		return
+	}
+	key := getGroupKey(appkey, groupId)
+	groupMembersCache.Remove(key)
+	groupInfoCache.Remove(key)
+}
+
 func AddGroupMembers(ctx context.Context, groupId, groupName, groupPortrait string, memberIds []string, extFields []*pbobjs.KvItem, settings []*pbobjs.KvItem) errs.IMErrorCode {
 	if groupId == "" {
 		return errs.IMErrorCode_API_PARAM_REQUIRED

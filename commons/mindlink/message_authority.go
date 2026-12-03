@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"sort"
-	"strconv"
-	"strings"
 	"time"
 
 	"im-server/commons/pbdefines/pbobjs"
@@ -217,30 +215,7 @@ func authorizeNativeDM(ctx context.Context, tx *sql.Tx, app string, native Messa
 	if !errors.Is(err, sql.ErrNoRows) {
 		return ErrUnknownResult
 	}
-	var setting string
-	err = tx.QueryRowContext(ctx, `SELECT app_item_value FROM appexts WHERE app_key=? AND app_item_key='msg_friend_check' FOR SHARE`, app).Scan(&setting)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return ErrUnknownResult
-	}
-	required, err := strconv.ParseBool(strings.TrimSpace(setting))
-	if err != nil {
-		return ErrNotReady
-	}
-	if !required {
-		return nil
-	}
-	err = tx.QueryRowContext(ctx, `SELECT friend_id FROM friendrels WHERE app_key=? AND user_id=? AND friend_id=? FOR SHARE`, app, native.TargetPrincipalID, native.SenderPrincipalID).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrForbidden
-	}
-	if err != nil {
-		return ErrUnknownResult
-	}
-	if id != native.SenderPrincipalID {
-		return ErrForbidden
-	}
+	// Spec §六: Avatars are internal to the owner's account and never have friendrels rows;
+	// skip app-level msg_friend_check (consistent with native SendPrivateMsg for Mindlink DMs).
 	return nil
 }

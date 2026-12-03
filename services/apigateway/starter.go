@@ -10,6 +10,7 @@ import (
 	"im-server/commons/configures"
 	"im-server/commons/dbcommons"
 	"im-server/commons/gmicro"
+	"im-server/commons/mindlink"
 	"im-server/services/apigateway/routers"
 	apiservices "im-server/services/apigateway/services"
 
@@ -49,7 +50,7 @@ func (ser *ApiGateway) Startup(args map[string]interface{}) {
 		if configures.Config.Mindlink.Enabled && err == nil {
 			if worker, ok := policy.(interface {
 				DrainOwnerInbox(context.Context, string) (string, int, error)
-				DrainOwnerNotifications(context.Context, string, func(context.Context, string, string, int64) error) (string, error)
+				DrainOwnerNotificationsWithPush(context.Context, string, func(context.Context, mindlink.OwnerNotification) error) (string, error)
 			}); ok {
 				workerCtx, cancel := context.WithCancel(context.Background())
 				ser.inboxCancel = cancel
@@ -65,7 +66,7 @@ func (ser *ApiGateway) Startup(args map[string]interface{}) {
 						case <-ticker.C:
 							ctx, done := context.WithTimeout(workerCtx, 10*time.Second)
 							next, _, err := worker.DrainOwnerInbox(ctx, after)
-							notifyNext, notifyErr := worker.DrainOwnerNotifications(ctx, notifyAfter, apiservices.SignalMindlinkOwner)
+							notifyNext, notifyErr := worker.DrainOwnerNotificationsWithPush(ctx, notifyAfter, apiservices.SignalAndPushMindlinkOwner)
 							notifyAfter = notifyNext
 							done()
 							after = next

@@ -6,11 +6,41 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+
+	"google.golang.org/protobuf/proto"
+	"im-server/commons/pbdefines/pbobjs"
 )
+
+// OwnerNotification carries verified owner delivery metadata for online WS hints
+// and authorized offline mobile pushes (strictly disabled for avatar_pair_group).
+type OwnerNotification struct {
+	AppKey          string
+	OwnerIM         string
+	SyncTime        int64
+	Kind            string
+	NativeTargetID  string
+	ChannelType     pbobjs.ChannelType
+	MsgId           string
+	MsgType         string
+	MsgContent      []byte
+	SenderName      string
+	IsSend          bool
+	UndisturbType   int32
+	AllowMobilePush bool
+}
 
 // SignalOwnerInbox sends a payload-free synchronization hint. A routing receipt
 // is not a client delivery receipt; messages remain in the durable inbox.
 func (h *PolicyHTTP) SignalOwnerInbox(ctx context.Context, id string, signal func(context.Context, string, string, int64) error) error {
+	if signal == nil {
+		return ErrNotReady
+	}
+	return h.SignalOwnerInboxWithPush(ctx, id, func(ctx context.Context, note OwnerNotification) error {
+		return signal(ctx, note.AppKey, note.OwnerIM, note.SyncTime)
+	})
+}
+
+func (h *PolicyHTTP) SignalOwnerInboxWithPush(ctx context.Context, id string, signal func(context.Context, OwnerNotification) error) error {
 	if h == nil || h.db == nil || h.verifier == nil || ctx == nil || signal == nil {
 		return ErrNotReady
 	}
@@ -66,12 +96,18 @@ func (h *PolicyHTTP) SignalOwnerInbox(ctx context.Context, id string, signal fun
 			return err
 		}
 	}
+	isSend := native.SenderPrincipalID == p.ownerIM
 	box := "inboxmsgs"
-	if native.SenderPrincipalID == p.ownerIM {
+	if isSend {
 		box = "sendboxmsgs"
 	}
 	var position sql.NullInt64
-	if err = tx.QueryRowContext(ctx, `SELECT MAX(send_time) FROM `+box+` WHERE app_key=? AND BINARY user_id=? AND BINARY target_id=? AND BINARY msg_id=? AND channel_type=?`, c.AppKey, p.ownerIM, p.native, receipt.MessageID, native.ChannelType).Scan(&position); err != nil {
+	var msgBody []byte
+	err = tx.QueryRowContext(ctx, `SELECT send_time,msg_body FROM `+box+` WHERE app_key=? AND BINARY user_id=? AND BINARY target_id=? AND BINARY msg_id=? AND channel_type=? ORDER BY send_time DESC LIMIT 1`, c.AppKey, p.ownerIM, p.native, receipt.MessageID, native.ChannelType).Scan(&position, &msgBody)
+	if err == sql.ErrNoRows {
+		return ErrNotReady
+	}
+	if err != nil {
 		return err
 	}
 	if !position.Valid || position.Int64 <= 0 {
@@ -83,8 +119,39 @@ func (h *PolicyHTTP) SignalOwnerInbox(ctx context.Context, id string, signal fun
 	if state == "quiet" && p.kind != "avatar_pair_group" {
 		return ErrUnknownResult
 	}
-	// Silent pairs still need SDK synchronization; this hint does not push or count.
-	if err = signal(ctx, c.AppKey, p.ownerIM, position.Int64); err != nil {
+	note := OwnerNotification{
+		AppKey:         c.AppKey,
+		OwnerIM:        p.ownerIM,
+		SyncTime:       position.Int64,
+		Kind:           p.kind,
+		NativeTargetID: p.native,
+		ChannelType:    pbobjs.ChannelType(native.ChannelType),
+		MsgId:          receipt.MessageID,
+		IsSend:         isSend,
+	}
+	if p.kind == "mindlink_group" || p.kind == "owner_avatar_dm" {
+		var down pbobjs.DownMsg
+		if len(msgBody) > 0 && proto.Unmarshal(msgBody, &down) == nil {
+			note.MsgType = down.MsgType
+			note.MsgContent = down.MsgContent
+			note.UndisturbType = down.UndisturbType
+		}
+		var currentUndisturb int32
+		if err = tx.QueryRowContext(ctx, `SELECT undisturb_type FROM conversations WHERE app_key=? AND BINARY user_id=BINARY ? AND BINARY target_id=BINARY ? AND channel_type=? AND sub_channel=''`, c.AppKey, p.ownerIM, p.native, native.ChannelType).Scan(&currentUndisturb); err == nil && currentUndisturb != 0 {
+			note.UndisturbType = currentUndisturb
+		}
+		if c.OperationType == OperationStationStopped {
+			note.SenderName = "基站"
+			note.AllowMobilePush = note.UndisturbType == 0
+		} else if !isSend {
+			var senderName string
+			_ = tx.QueryRowContext(ctx, `SELECT nickname FROM users WHERE app_key=? AND BINARY user_id=BINARY ?`, c.AppKey, native.SenderPrincipalID).Scan(&senderName)
+			note.SenderName = senderName
+			note.AllowMobilePush = note.UndisturbType == 0
+		}
+	}
+	// Silent pairs still need SDK synchronization; they never push or count.
+	if err = signal(ctx, note); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE mindlink_message_outbox SET state='signalled' WHERE outbox_id=? AND state IN ('inboxed','quiet')`, id); err != nil {
@@ -94,6 +161,15 @@ func (h *PolicyHTTP) SignalOwnerInbox(ctx context.Context, id string, signal fun
 }
 
 func (h *PolicyHTTP) DrainOwnerNotifications(ctx context.Context, after string, signal func(context.Context, string, string, int64) error) (string, error) {
+	if signal == nil {
+		return after, ErrNotReady
+	}
+	return h.DrainOwnerNotificationsWithPush(ctx, after, func(ctx context.Context, note OwnerNotification) error {
+		return signal(ctx, note.AppKey, note.OwnerIM, note.SyncTime)
+	})
+}
+
+func (h *PolicyHTTP) DrainOwnerNotificationsWithPush(ctx context.Context, after string, signal func(context.Context, OwnerNotification) error) (string, error) {
 	if h == nil || h.db == nil || h.verifier == nil || ctx == nil || signal == nil {
 		return after, ErrNotReady
 	}
@@ -123,7 +199,7 @@ func (h *PolicyHTTP) DrainOwnerNotifications(ctx context.Context, after string, 
 	}
 	var failed error
 	for _, id := range ids {
-		if err = h.SignalOwnerInbox(ctx, id, signal); err != nil {
+		if err = h.SignalOwnerInboxWithPush(ctx, id, signal); err != nil {
 			failed = ErrUnknownResult
 		}
 	}

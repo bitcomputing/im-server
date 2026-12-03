@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"im-server/commons/bases"
 	"im-server/commons/errs"
+	"im-server/commons/mindlink"
 	"im-server/commons/pbdefines/pbobjs"
 	"im-server/commons/tools"
 	"im-server/services/commonservices"
@@ -19,10 +20,20 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func SavePrivateHisMsg(ctx context.Context, converId, senderId, receiverId string, downMsg *pbobjs.DownMsg) {
+func SavePrivateHisMsg(ctx context.Context, converId, senderId, receiverId string, downMsg *pbobjs.DownMsg) bool {
 	appkey := bases.GetAppKeyFromCtx(ctx)
-	if bases.CheckNativeMessage(ctx, appkey, downMsg, []string{senderId, receiverId}, nil) != nil {
-		return
+	isMindlink, _, authErr := bases.CheckOrAuthorizeOwner(ctx, appkey, senderId, receiverId, pbobjs.ChannelType_Private, mindlink.OwnerAccessSend)
+	if authErr != nil {
+		return false
+	}
+	if isMindlink {
+		if bases.CheckMindlinkMessagePayload(ctx, appkey, senderId, receiverId, pbobjs.ChannelType_Private, downMsg) != nil {
+			return false
+		}
+	} else {
+		if bases.CheckNativeMessage(ctx, appkey, downMsg, []string{senderId, receiverId}, nil) != nil {
+			return false
+		}
 	}
 	privateHisMsgStorage := storages.NewPrivateHisMsgStorage()
 	var index int64 = downMsg.MsgSeqNo
@@ -61,11 +72,23 @@ func SavePrivateHisMsg(ctx context.Context, converId, senderId, receiverId strin
 	}
 	//purge private history msg
 	PurgePrivateHisMsg(appkey, downMsg.MsgTime)
+	return true
 }
-func SaveGroupHisMsg(ctx context.Context, converId string, downMsg *pbobjs.DownMsg, groupMemberCount int) {
+func SaveGroupHisMsg(ctx context.Context, converId string, downMsg *pbobjs.DownMsg, groupMemberCount int) bool {
 	appkey := bases.GetAppKeyFromCtx(ctx)
-	if bases.CheckNativeMessage(ctx, appkey, downMsg, []string{bases.GetRequesterIdFromCtx(ctx)}, []string{converId}) != nil {
-		return
+	senderId := bases.GetRequesterIdFromCtx(ctx)
+	isMindlink, _, authErr := bases.CheckOrAuthorizeOwner(ctx, appkey, senderId, converId, pbobjs.ChannelType_Group, mindlink.OwnerAccessSend)
+	if authErr != nil {
+		return false
+	}
+	if isMindlink {
+		if bases.CheckMindlinkMessagePayload(ctx, appkey, senderId, converId, pbobjs.ChannelType_Group, downMsg) != nil {
+			return false
+		}
+	} else {
+		if bases.CheckNativeMessage(ctx, appkey, downMsg, []string{senderId}, []string{converId}) != nil {
+			return false
+		}
 	}
 	grpHisMsgStorage := storages.NewGroupHisMsgStorage()
 	msgBs, _ := tools.PbMarshal(downMsg)
@@ -149,6 +172,7 @@ func SaveGroupHisMsg(ctx context.Context, converId string, downMsg *pbobjs.DownM
 	}
 	//purge group history msg
 	PurgeGroupHisMsg(appkey, downMsg.MsgTime)
+	return true
 }
 
 func SaveSystemHisMsg(ctx context.Context, converId, senderId, receiverId string, downMsg *pbobjs.DownMsg) {
@@ -248,6 +272,9 @@ func QryFirstUnreadMsg(ctx context.Context, req *pbobjs.QryFirstUnreadMsgReq) (e
 	userId := bases.GetRequesterIdFromCtx(ctx)
 	channelType := req.ChannelType
 	targetId := req.TargetId
+	if _, _, authErr := bases.CheckOrAuthorizeOwner(ctx, appkey, userId, targetId, channelType, mindlink.OwnerAccessRead); authErr != nil {
+		return bases.NativePolicyCode(authErr), nil
+	}
 	converId := commonservices.GetConversationId(userId, targetId, channelType)
 	var count int32 = 1
 	var startTime int64 = 0
@@ -343,6 +370,9 @@ func QryFirstUnreadMsg(ctx context.Context, req *pbobjs.QryFirstUnreadMsgReq) (e
 
 func QryHisMsgs(ctx context.Context, appkey, targetId, subChannel string, channelType pbobjs.ChannelType, startTime int64, count int32, isPositive bool, msgTypes []string) (errs.IMErrorCode, *pbobjs.DownMsgSet) {
 	userId := bases.GetRequesterIdFromCtx(ctx)
+	if _, _, authErr := bases.CheckOrAuthorizeOwner(ctx, appkey, userId, targetId, channelType, mindlink.OwnerAccessRead); authErr != nil {
+		return bases.NativePolicyCode(authErr), nil
+	}
 	resp := &pbobjs.DownMsgSet{
 		Msgs: []*pbobjs.DownMsg{},
 	}
@@ -754,10 +784,13 @@ func qryGrpMemberSettings(ctx context.Context, groupId, memberId string) *GrpMem
 	return retMemberSettings
 }
 
-func QryHisMsgByIds(ctx context.Context, req *pbobjs.QryHisMsgByIdsReq) *pbobjs.DownMsgSet {
+func QryHisMsgByIds(ctx context.Context, req *pbobjs.QryHisMsgByIdsReq) (errs.IMErrorCode, *pbobjs.DownMsgSet) {
 	userId := bases.GetRequesterIdFromCtx(ctx)
 	appkey := bases.GetAppKeyFromCtx(ctx)
 	targetId := req.TargetId
+	if _, _, authErr := bases.CheckOrAuthorizeOwner(ctx, appkey, userId, targetId, req.ChannelType, mindlink.OwnerAccessRead); authErr != nil {
+		return bases.NativePolicyCode(authErr), &pbobjs.DownMsgSet{Msgs: []*pbobjs.DownMsg{}, IsFinished: true}
+	}
 	converId := commonservices.GetConversationId(userId, targetId, req.ChannelType)
 	cleanTime := GetCleanTime(appkey, userId, targetId, req.SubChannel, req.ChannelType)
 	resp := &pbobjs.DownMsgSet{
@@ -815,7 +848,7 @@ func QryHisMsgByIds(ctx context.Context, req *pbobjs.QryHisMsgByIdsReq) *pbobjs.
 			commonservices.ReportDownMsg(appkey, msg.ChannelType, 1)
 		}
 	}
-	return resp
+	return errs.IMErrorCode_SUCCESS, resp
 }
 
 func GetCleanTime(appkey, userId, targetId, subChannel string, channelType pbobjs.ChannelType) int64 {

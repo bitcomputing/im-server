@@ -19,7 +19,8 @@ func (v *Verifier) transactPrincipalDisable(ctx context.Context, db *sql.DB, aut
 	}
 	var generation, policy int64
 	var absent bool
-	return v.Transact(ctx, db, auth, func(tx *sql.Tx, c Claims, replayed bool) error {
+	var invalidatedGroupIDs []string
+	res, err := v.Transact(ctx, db, auth, func(tx *sql.Tx, c Claims, replayed bool) error {
 		var lifecycle *principalLifecycle
 		if auth.retirementVerified {
 			var err error
@@ -107,9 +108,52 @@ func (v *Verifier) transactPrincipalDisable(ctx context.Context, db *sql.DB, aut
 			if err := retirePrincipalLifecycle(ctx, tx, c, body, absent); err != nil {
 				return nil, err
 			}
+			// Collect affected groups before removing membership so caches can be evicted after commit.
+			if gRows, gErr := tx.QueryContext(ctx, `SELECT group_id FROM groupmembers WHERE app_key=? AND member_id=?`, c.AppKey, body.PrincipalID); gErr == nil {
+				for gRows.Next() {
+					var gid string
+					if gRows.Scan(&gid) == nil && gid != "" {
+						invalidatedGroupIDs = append(invalidatedGroupIDs, gid)
+					}
+				}
+				gRows.Close()
+			}
 			// Retired pair conversations keep their history, but not active membership.
 			if _, err := tx.ExecContext(ctx, `DELETE FROM groupmembers WHERE app_key=? AND member_id=?`, c.AppKey, body.PrincipalID); err != nil {
 				return nil, ErrUnknownResult
+			}
+			// Remove the retired avatar from active mindlink_group members_json immediately so
+			// other members and the owner can keep messaging the group before conversation.ensure runs.
+			if !absent {
+				var groupConvID string
+				var membersRaw []byte
+				err := tx.QueryRowContext(ctx, `SELECT conversation_id,members_json FROM mindlink_conversations WHERE environment=? AND tenant_id=? AND appkey=? AND owner_id=? AND kind='mindlink_group' AND state='active' FOR UPDATE`, c.Environment, c.TenantID, c.AppKey, c.OwnerID).Scan(&groupConvID, &membersRaw)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return nil, ErrUnknownResult
+				}
+				if err == nil && groupConvID != "" {
+					var members []ConversationMember
+					if json.Unmarshal(membersRaw, &members) == nil {
+						kept := make([]ConversationMember, 0, len(members))
+						removed := false
+						for _, m := range members {
+							if m.PrincipalID == body.PrincipalID || m.AvatarID == body.AvatarID {
+								removed = true
+								continue
+							}
+							kept = append(kept, m)
+						}
+						if removed {
+							updatedMembers, merr := json.Marshal(kept)
+							if merr != nil {
+								return nil, ErrUnknownResult
+							}
+							if _, uerr := tx.ExecContext(ctx, `UPDATE mindlink_conversations SET members_json=? WHERE appkey=? AND conversation_id=?`, updatedMembers, c.AppKey, groupConvID); uerr != nil {
+								return nil, ErrUnknownResult
+							}
+						}
+					}
+				}
 			}
 		}
 		desired, err := json.Marshal(PrincipalDisabledState{"disabled", body.AvatarID, body.PrincipalID, body.TargetAvatarGeneration})
@@ -118,6 +162,13 @@ func (v *Verifier) transactPrincipalDisable(ctx context.Context, db *sql.DB, aut
 		}
 		return v.principalReceipt(ctx, tx, c, body.TargetAvatarGeneration, desired)
 	})
+	if err == nil && res != nil {
+		invalidateNativeCache(auth.claims.AppKey, body.PrincipalID, "")
+		for _, gid := range invalidatedGroupIDs {
+			invalidateNativeCache(auth.claims.AppKey, "", gid)
+		}
+	}
+	return res, err
 }
 
 func (v *Verifier) principalReceipt(ctx context.Context, tx *sql.Tx, c Claims, generation int64, desired json.RawMessage) (json.RawMessage, error) {

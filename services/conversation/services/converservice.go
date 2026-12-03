@@ -24,6 +24,16 @@ func SaveConversationV2(ctx context.Context, appkey string, userId string, msg *
 		return
 	}
 	if msgdefines.IsStoreMsg(msg.Flags) {
+		var itemUsers, itemGroups []string
+		if msg.ChannelType == pbobjs.ChannelType_Group {
+			itemGroups = []string{msg.TargetId}
+		} else if msg.ChannelType == pbobjs.ChannelType_Private || msg.ChannelType == pbobjs.ChannelType_System {
+			itemUsers = []string{msg.TargetId}
+		}
+		if bases.CheckNativeIdentities(ctx, appkey, itemUsers, itemGroups) != nil {
+			saveOwnerMindlinkConversation(ctx, appkey, userId, msg)
+			return
+		}
 		var sortTime int64 = msg.MsgTime
 		var unreadIndex int64 = 0
 		if msg.IsSend {
@@ -205,7 +215,7 @@ func QryConverV2(ctx context.Context, userId string, req *pbobjs.QryConverReq) (
 	if req == nil {
 		return errs.IMErrorCode_MSG_PARAM_ILLEGAL, nil
 	}
-	if req.OwnerBusinessList && !req.IsInner && len(req.UserIds) == 0 && req.SubChannel == "" && req.TargetId != "" && userId == bases.GetRequesterIdFromCtx(ctx) {
+	if len(req.UserIds) == 0 && req.SubChannel == "" && req.TargetId != "" && userId == bases.GetRequesterIdFromCtx(ctx) {
 		if code := bases.NativePolicyCode(bases.CheckNativeIdentities(ctx, appkey, []string{userId}, nil)); code != 0 {
 			return code, nil
 		}
@@ -349,7 +359,12 @@ func QryConversationsV2(ctx context.Context, req *pbobjs.QryConversationsReq) (e
 			return pageOwnerList(ctx, userConvers, visible, rows, req)
 		}
 	}
-	convers := userConvers.QryConvers(startTime, count+1, isPositiveOrder, req.TargetId, req.ChannelType, req.Tag, req.ExceptTag, visible)
+	var convers []*models.Conversation
+	if len(req.Kinds) > 0 {
+		convers = filterNormalConversByKinds(userConvers.QryConvers(startTime, math.MaxInt32, isPositiveOrder, req.TargetId, req.ChannelType, req.Tag, req.ExceptTag, visible), req.Kinds)
+	} else {
+		convers = userConvers.QryConvers(startTime, count+1, isPositiveOrder, req.TargetId, req.ChannelType, req.Tag, req.ExceptTag, visible)
+	}
 	if len(convers) > int(count) {
 		convers = convers[:count]
 	} else {
@@ -372,7 +387,11 @@ func QryConversationsV2(ctx context.Context, req *pbobjs.QryConversationsReq) (e
 func ClearTotalUnreadV2(ctx context.Context, userId string) errs.IMErrorCode {
 	appkey := bases.GetAppKeyFromCtx(ctx)
 	userConvers := getUserConvers(appkey, userId)
-	if err := userConvers.ClearTotalUnread(); err != nil {
+	code, _, visible := nativeConverVisibility(ctx, userConvers)
+	if code != 0 {
+		return code
+	}
+	if err := userConvers.ClearTotalUnreadVisible(visible); err != nil {
 		return errs.IMErrorCode_API_INTERNAL_RESP_FAIL
 	}
 	//clear mention msgs
@@ -388,6 +407,9 @@ func ClearTotalUnreadV2(ctx context.Context, userId string) errs.IMErrorCode {
 
 func ClearUnreadV2(ctx context.Context, userId string, convers []*pbobjs.Conversation, noCmdMsg bool) errs.IMErrorCode {
 	appkey := bases.GetAppKeyFromCtx(ctx)
+	if code := bases.NativePolicyCode(bases.CheckNativeIdentities(ctx, appkey, []string{userId}, nil)); code != 0 {
+		return code
+	}
 	if len(convers) > 0 {
 		clearUnreadConvers := &ClearUnreadConvers{
 			Conversations: []*ClearUnreadConver{},
@@ -395,6 +417,31 @@ func ClearUnreadV2(ctx context.Context, userId string, convers []*pbobjs.Convers
 		userConvers := getUserConvers(appkey, userId)
 		affected := false
 		for _, conver := range convers {
+			var itemUsers, itemGroups []string
+			if conver.ChannelType == pbobjs.ChannelType_Group {
+				itemGroups = []string{conver.TargetId}
+			} else if conver.ChannelType == pbobjs.ChannelType_Private || conver.ChannelType == pbobjs.ChannelType_System {
+				itemUsers = []string{conver.TargetId}
+			}
+			nativeErr := bases.CheckNativeIdentities(ctx, appkey, itemUsers, itemGroups)
+			if nativeErr != nil {
+				if userId != bases.GetRequesterIdFromCtx(ctx) || conver.SubChannel != "" {
+					return bases.NativePolicyCode(nativeErr)
+				}
+				code, change, changed := clearOwnerMindlinkUnread(ctx, appkey, userId, conver)
+				if code != errs.IMErrorCode_SUCCESS {
+					return code
+				}
+				if change != nil {
+					clearUnreadConvers.Conversations = append(clearUnreadConvers.Conversations, change)
+					// Keep in-memory cache in sync if already loaded, without queueing a stale full-row upsert.
+					userConvers.ClearUnread(conver.TargetId, conver.SubChannel, conver.ChannelType, change.LatestReadMsgIndex, conver.LatestReadMsgId, time.Now().UnixMilli())
+				}
+				if changed {
+					affected = true
+				}
+				continue
+			}
 			var msgIndex int64 = conver.LatestReadIndex
 			clearUnreadConvers.Conversations = append(clearUnreadConvers.Conversations, &ClearUnreadConver{
 				TargetId:           conver.TargetId,
@@ -446,12 +493,36 @@ func ClearUnreadV2(ctx context.Context, userId string, convers []*pbobjs.Convers
 
 func DelConversationV2(ctx context.Context, userId string, convers []*pbobjs.Conversation) errs.IMErrorCode {
 	appkey := bases.GetAppKeyFromCtx(ctx)
+	if code := bases.NativePolicyCode(bases.CheckNativeIdentities(ctx, appkey, []string{userId}, nil)); code != 0 {
+		return code
+	}
 	if len(convers) > 0 {
 		delConvers := &DelConvers{
 			Conversations: []*Conversation{},
 		}
 		userConvers := getUserConvers(appkey, userId)
 		for _, conver := range convers {
+			var itemUsers, itemGroups []string
+			if conver.ChannelType == pbobjs.ChannelType_Group {
+				itemGroups = []string{conver.TargetId}
+			} else if conver.ChannelType == pbobjs.ChannelType_Private || conver.ChannelType == pbobjs.ChannelType_System {
+				itemUsers = []string{conver.TargetId}
+			}
+			nativeErr := bases.CheckNativeIdentities(ctx, appkey, itemUsers, itemGroups)
+			if nativeErr != nil {
+				if userId != bases.GetRequesterIdFromCtx(ctx) || conver.SubChannel != "" {
+					return bases.NativePolicyCode(nativeErr)
+				}
+				if code := delOwnerMindlinkConversation(ctx, appkey, userId, conver); code != errs.IMErrorCode_SUCCESS {
+					return code
+				}
+				userConvers.DelConversation(conver.TargetId, conver.SubChannel, conver.ChannelType)
+				delConvers.Conversations = append(delConvers.Conversations, &Conversation{
+					TargetId:    conver.TargetId,
+					ChannelType: int32(conver.ChannelType),
+				})
+				continue
+			}
 			delConvers.Conversations = append(delConvers.Conversations, &Conversation{
 				TargetId:    conver.TargetId,
 				ChannelType: int32(conver.ChannelType),
@@ -480,6 +551,9 @@ func DelConversationV2(ctx context.Context, userId string, convers []*pbobjs.Con
 
 func MarkUnreadV2(ctx context.Context, userId string, req *pbobjs.ConversationsReq) errs.IMErrorCode {
 	appkey := bases.GetAppKeyFromCtx(ctx)
+	if code := bases.NativePolicyCode(bases.CheckNativeIdentities(ctx, appkey, []string{userId}, nil)); code != 0 {
+		return code
+	}
 	if len(req.Conversations) > 0 {
 		markUnreadConvers := &MarkUnreadConvers{
 			Conversations: []*MarkUnreadConver{},
@@ -487,6 +561,32 @@ func MarkUnreadV2(ctx context.Context, userId string, req *pbobjs.ConversationsR
 		userConvers := getUserConvers(appkey, userId)
 		affected := false
 		for _, conver := range req.Conversations {
+			var itemUsers, itemGroups []string
+			if conver.ChannelType == pbobjs.ChannelType_Group {
+				itemGroups = []string{conver.TargetId}
+			} else if conver.ChannelType == pbobjs.ChannelType_Private || conver.ChannelType == pbobjs.ChannelType_System {
+				itemUsers = []string{conver.TargetId}
+			}
+			nativeErr := bases.CheckNativeIdentities(ctx, appkey, itemUsers, itemGroups)
+			if nativeErr != nil {
+				if userId != bases.GetRequesterIdFromCtx(ctx) || conver.SubChannel != "" {
+					return bases.NativePolicyCode(nativeErr)
+				}
+				code, changed := markOwnerMindlinkUnread(ctx, appkey, userId, conver)
+				if code != errs.IMErrorCode_SUCCESS {
+					return code
+				}
+				userConvers.UpdateUnreadTag(conver.TargetId, conver.SubChannel, conver.ChannelType, int(conver.UnreadTag))
+				markUnreadConvers.Conversations = append(markUnreadConvers.Conversations, &MarkUnreadConver{
+					TargetId:    conver.TargetId,
+					ChannelType: int32(conver.ChannelType),
+					UnreadTag:   int(conver.UnreadTag),
+				})
+				if changed {
+					affected = true
+				}
+				continue
+			}
 			markUnreadConvers.Conversations = append(markUnreadConvers.Conversations, &MarkUnreadConver{
 				TargetId:    conver.TargetId,
 				ChannelType: int32(conver.ChannelType),
@@ -530,6 +630,9 @@ func MarkMentionRead(ctx context.Context, userId string, req *pbobjs.MarkReadReq
 func SetTopConversV2(ctx context.Context, req *pbobjs.ConversationsReq) (errs.IMErrorCode, int64) {
 	appkey := bases.GetAppKeyFromCtx(ctx)
 	userId := bases.GetRequesterIdFromCtx(ctx)
+	if code := bases.NativePolicyCode(bases.CheckNativeIdentities(ctx, appkey, []string{userId}, nil)); code != 0 {
+		return code, 0
+	}
 	topConvers := &TopConvers{
 		Conversations: []*Conversation{},
 	}
@@ -541,6 +644,29 @@ func SetTopConversV2(ctx context.Context, req *pbobjs.ConversationsReq) (errs.IM
 			var t int64 = 0
 			if conver.IsTop > 0 {
 				t = currTime
+			}
+			var itemUsers, itemGroups []string
+			if conver.ChannelType == pbobjs.ChannelType_Group {
+				itemGroups = []string{conver.TargetId}
+			} else if conver.ChannelType == pbobjs.ChannelType_Private || conver.ChannelType == pbobjs.ChannelType_System {
+				itemUsers = []string{conver.TargetId}
+			}
+			nativeErr := bases.CheckNativeIdentities(ctx, appkey, itemUsers, itemGroups)
+			if nativeErr != nil {
+				if conver.SubChannel != "" {
+					return bases.NativePolicyCode(nativeErr), 0
+				}
+				if code := setOwnerMindlinkTop(ctx, appkey, userId, conver, t); code != errs.IMErrorCode_SUCCESS {
+					return code, 0
+				}
+				userConvers.UpdTopState(conver.TargetId, conver.SubChannel, conver.ChannelType, int(conver.IsTop), t)
+				topConvers.Conversations = append(topConvers.Conversations, &Conversation{
+					TargetId:      conver.TargetId,
+					ChannelType:   int32(conver.ChannelType),
+					IsTop:         conver.IsTop,
+					TopUpdateTime: t,
+				})
+				continue
 			}
 			affected := userConvers.UpdTopState(conver.TargetId, conver.SubChannel, conver.ChannelType, int(conver.IsTop), t)
 			if affected {
@@ -587,6 +713,41 @@ func QryTopConversV2(ctx context.Context, userId string, req *pbobjs.QryTopConve
 		return code, nil
 	}
 	resp.Conversations = append(resp.Conversations, conversations...)
+	if configures.Config.Mindlink.Enabled && userId == bases.GetRequesterIdFromCtx(ctx) {
+		if rows, ready, err := ownerListRows(ctx, "", "mindlink_group", "owner_avatar_dm"); err == nil && ready {
+			for _, r := range rows {
+				if r.IsTop <= 0 {
+					continue
+				}
+				if req.StartTime > 0 {
+					ts := r.SortTime
+					if req.SortType == pbobjs.TopConverSortType_ByTopTime {
+						ts = r.TopUpdatedTime
+					}
+					if req.Order > 0 {
+						if ts <= req.StartTime {
+							continue
+						}
+					} else if ts >= req.StartTime {
+						continue
+					}
+				}
+				resp.Conversations = append(resp.Conversations, r)
+			}
+			sort.Slice(resp.Conversations, func(i, j int) bool {
+				if req.SortType == pbobjs.TopConverSortType_ByTopTime {
+					if req.Order > 0 {
+						return resp.Conversations[i].TopUpdatedTime < resp.Conversations[j].TopUpdatedTime
+					}
+					return resp.Conversations[i].TopUpdatedTime > resp.Conversations[j].TopUpdatedTime
+				}
+				if req.Order > 0 {
+					return resp.Conversations[i].SortTime < resp.Conversations[j].SortTime
+				}
+				return resp.Conversations[i].SortTime > resp.Conversations[j].SortTime
+			})
+		}
+	}
 	if len(resp.Conversations) > 100 {
 		resp.Conversations = resp.Conversations[:100]
 		resp.IsFinished = false
@@ -618,14 +779,44 @@ func QryTotalUnreadCountV2(ctx context.Context, userId string, req *pbobjs.QryTo
 }
 
 func UndisturbConversV2(ctx context.Context, req *pbobjs.UndisturbConversReq) errs.IMErrorCode {
+	if req == nil {
+		return errs.IMErrorCode_MSG_PARAM_ILLEGAL
+	}
 	appkey := bases.GetAppKeyFromCtx(ctx)
 	userId := bases.GetTargetIdFromCtx(ctx)
+	if code := bases.NativePolicyCode(bases.CheckNativeIdentities(ctx, appkey, []string{userId}, nil)); code != 0 {
+		return code
+	}
 	convers := &UndisturbConvers{
 		Conversations: []*UndisturbConver{},
 	}
 	userConvers := getUserConvers(appkey, userId)
 	needUnCacheConvers := []*pbobjs.Conversation{}
 	for _, item := range req.Items {
+		var itemUsers, itemGroups []string
+		if item.ChannelType == pbobjs.ChannelType_Group {
+			itemGroups = []string{item.TargetId}
+		} else if item.ChannelType == pbobjs.ChannelType_Private || item.ChannelType == pbobjs.ChannelType_System {
+			itemUsers = []string{item.TargetId}
+		}
+		nativeErr := bases.CheckNativeIdentities(ctx, appkey, itemUsers, itemGroups)
+		if nativeErr != nil {
+			if userId != bases.GetRequesterIdFromCtx(ctx) || item.SubChannel != "" {
+				return bases.NativePolicyCode(nativeErr)
+			}
+			if code := setOwnerMindlinkUndisturb(ctx, appkey, userId, item); code != errs.IMErrorCode_SUCCESS {
+				return code
+			}
+			// Keep in-memory cache in sync if already loaded, without queueing a stale full-row upsert.
+			userConvers.UpdateUndisturbType(item.TargetId, item.SubChannel, item.ChannelType, item.UndisturbType)
+			convers.Conversations = append(convers.Conversations, &UndisturbConver{
+				TargetId:      item.TargetId,
+				ChannelType:   int32(item.ChannelType),
+				UndisturbType: item.UndisturbType,
+				SubChannel:    item.SubChannel,
+			})
+			continue
+		}
 		affected := userConvers.UpdateUndisturbType(item.TargetId, item.SubChannel, item.ChannelType, item.UndisturbType)
 		if affected {
 			// userConvers.PersistConver(item.TargetId, item.SubChannel, item.ChannelType)

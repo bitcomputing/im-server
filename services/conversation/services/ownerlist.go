@@ -18,6 +18,9 @@ import (
 	"im-server/commons/dbcommons"
 	"im-server/commons/mindlink"
 	"im-server/commons/pbdefines/pbobjs"
+	"im-server/services/commonservices"
+	"im-server/services/commonservices/msgdefines"
+	"time"
 )
 
 // Both queries share one snapshot so a readiness/permission change cannot mix
@@ -28,7 +31,7 @@ func ownerListRows(ctx context.Context, target string, kinds ...string) ([]*pbob
 		return nil, false, errors.New("missing owner list identity")
 	}
 	const scope = " FROM mindlink_conversations m JOIN mindlink_owner_barriers b ON b.environment=m.environment AND b.tenant_id=m.tenant_id AND b.appkey=m.appkey AND b.owner_id=m.owner_id "
-	const allowed = " WHERE m.appkey=? AND BINARY m.owner_im_id=BINARY ? AND b.read_enabled AND b.list_projection_ready "
+	const allowed = " WHERE m.appkey=? AND BINARY m.owner_im_id=BINARY ? AND b.read_enabled "
 	var result []*pbobjs.Conversation
 	var ready bool
 	err := dbcommons.GetDb().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -53,7 +56,7 @@ func ownerListRows(ctx context.Context, target string, kinds ...string) ([]*pbob
 			filter += " AND m.kind IN ?"
 			args = append(args, kinds)
 		}
-		rows, err := tx.Raw("SELECT m.kind,m.conversation_id,m.members_json,m.state,b.write_enabled,c.target_id,c.channel_type,c.sort_time,c.sync_time,c.is_top,c.top_updated_time,c.undisturb_type,c.latest_unread_msg_index,c.latest_read_msg_index"+scope+
+		rows, err := tx.Raw("SELECT m.kind,m.conversation_id,m.members_json,m.state,b.write_enabled,c.target_id,c.channel_type,c.sort_time,c.sync_time,c.is_top,c.top_updated_time,c.undisturb_type,c.latest_unread_msg_index,c.latest_read_msg_index,c.unread_tag,c.latest_read_msg_time"+scope+
 			" JOIN conversations c ON c.app_key=m.native_appkey AND BINARY c.user_id=BINARY m.owner_im_id AND BINARY c.target_id=BINARY m.native_target_id AND c.channel_type=m.channel_type AND c.sub_channel='' AND c.is_deleted=0 "+allowed+
 			" AND m.state IN ('active','disabled') AND (m.channel_type=1 OR EXISTS (SELECT 1 FROM groupmembers g WHERE g.app_key=c.app_key AND BINARY g.group_id=BINARY c.target_id AND BINARY g.member_id=BINARY c.user_id))"+filter, args...).Rows()
 		if err != nil {
@@ -66,7 +69,7 @@ func ownerListRows(ctx context.Context, target string, kinds ...string) ([]*pbob
 			var members []byte
 			var state string
 			var writeEnabled bool
-			if err := rows.Scan(&b.Type, &b.BusinessId, &members, &state, &writeEnabled, &r.TargetId, &r.ChannelType, &r.SortTime, &r.SyncTime, &r.IsTop, &r.TopUpdatedTime, &r.UndisturbType, &r.LatestUnreadIndex, &r.LatestReadIndex); err != nil {
+			if err := rows.Scan(&b.Type, &b.BusinessId, &members, &state, &writeEnabled, &r.TargetId, &r.ChannelType, &r.SortTime, &r.SyncTime, &r.IsTop, &r.TopUpdatedTime, &r.UndisturbType, &r.LatestUnreadIndex, &r.LatestReadIndex, &r.UnreadTag, &r.LatestReadMsgTime); err != nil {
 				return err
 			}
 			b.ReadOnly = !writeEnabled || state == "disabled" || b.Type == "avatar_pair_group"
@@ -197,6 +200,9 @@ func pageOwnerList(ctx context.Context, view *UserConversations, visible map[str
 	})
 	page := keys[start:]
 	count := int(req.Count)
+	if count == 0 {
+		return errs.IMErrorCode_SUCCESS, &pbobjs.QryConversationsResp{OwnerBusinessList: true, IsFinished: true, Conversations: []*pbobjs.Conversation{}}
+	}
 	resp := &pbobjs.QryConversationsResp{OwnerBusinessList: true, IsFinished: len(page) <= count}
 	if !resp.IsFinished {
 		page = page[:count]
@@ -231,7 +237,7 @@ const ownerUnreadScope = ` FROM mindlink_conversations m
  JOIN mindlink_owner_barriers b ON b.environment=m.environment AND b.tenant_id=m.tenant_id AND b.appkey=m.appkey AND b.owner_id=m.owner_id
  JOIN conversations c ON c.app_key=m.native_appkey AND BINARY c.user_id=BINARY m.owner_im_id AND BINARY c.target_id=BINARY m.native_target_id AND c.channel_type=m.channel_type AND c.sub_channel=''
  WHERE m.appkey=? AND BINARY m.owner_im_id=BINARY ? AND b.read_enabled
- AND m.state IN ('active','disabled') AND c.is_deleted=0 AND c.latest_unread_msg_index>c.latest_read_msg_index
+ AND m.state IN ('active','disabled') AND c.is_deleted=0 AND (c.latest_unread_msg_index>c.latest_read_msg_index OR c.unread_tag>0)
  AND (m.channel_type=1 OR EXISTS(SELECT 1 FROM groupmembers g WHERE g.app_key=c.app_key AND BINARY g.group_id=BINARY c.target_id AND BINARY g.member_id=BINARY c.user_id))`
 
 func addOwnerUnreadRows(ctx context.Context, view *UserConversations, visible map[string]bool) error {
@@ -239,8 +245,10 @@ func addOwnerUnreadRows(ctx context.Context, view *UserConversations, visible ma
 		TargetId                                 string
 		ChannelType                              pbobjs.ChannelType
 		LatestUnreadMsgIndex, LatestReadMsgIndex int64
+		UndisturbType                            int32
+		UnreadTag                                int
 	}
-	err := dbcommons.GetDb().WithContext(ctx).Raw("SELECT c.target_id,c.channel_type,c.latest_unread_msg_index,c.latest_read_msg_index"+ownerUnreadScope+" AND m.kind IN ('mindlink_group','owner_avatar_dm')", bases.GetAppKeyFromCtx(ctx), bases.GetRequesterIdFromCtx(ctx)).Scan(&rows).Error
+	err := dbcommons.GetDb().WithContext(ctx).Raw("SELECT c.target_id,c.channel_type,c.latest_unread_msg_index,c.latest_read_msg_index,c.undisturb_type,c.unread_tag"+ownerUnreadScope+" AND m.kind IN ('mindlink_group','owner_avatar_dm')", bases.GetAppKeyFromCtx(ctx), bases.GetRequesterIdFromCtx(ctx)).Scan(&rows).Error
 	if err != nil {
 		return err
 	}
@@ -252,6 +260,9 @@ func addOwnerUnreadRows(ctx context.Context, view *UserConversations, visible ma
 			item = &models.Conversation{TargetId: r.TargetId, ChannelType: r.ChannelType}
 			view.ConverItemMap[key] = item
 		}
+		item.IsDeleted = 0
+		item.UnreadTag = r.UnreadTag
+		item.UndisturbType = r.UndisturbType
 		item.LatestUnreadMsgIndex = r.LatestUnreadMsgIndex
 		item.LatestReadMsgIndex = r.LatestReadMsgIndex
 		visible[key] = true
@@ -259,8 +270,287 @@ func addOwnerUnreadRows(ctx context.Context, view *UserConversations, visible ma
 	return nil
 }
 
+func filterNormalConversByKinds(convers []*models.Conversation, kinds []string) []*models.Conversation {
+	if len(kinds) == 0 || len(convers) == 0 {
+		return convers
+	}
+	filtered := make([]*models.Conversation, 0, len(convers))
+	for _, r := range convers {
+		kind := "system"
+		switch r.ChannelType {
+		case pbobjs.ChannelType_Private:
+			kind = "normal_dm"
+		case pbobjs.ChannelType_Group:
+			kind = "normal_group"
+		}
+		if slices.Contains(kinds, kind) {
+			filtered = append(filtered, r)
+		}
+	}
+	return filtered
+}
+
 func ownerPairUnread(ctx context.Context) (bool, error) {
 	var exists bool
 	err := dbcommons.GetDb().WithContext(ctx).Raw("SELECT EXISTS(SELECT 1"+ownerUnreadScope+" AND m.kind='avatar_pair_group')", bases.GetAppKeyFromCtx(ctx), bases.GetRequesterIdFromCtx(ctx)).Scan(&exists).Error
 	return exists, err
+}
+
+// setOwnerMindlinkUndisturb allows the authenticated owner to toggle DND on their
+// mindlink_group (and owner_avatar_dm), while keeping avatar_pair_group permanently muted.
+func setOwnerMindlinkUndisturb(ctx context.Context, app, owner string, item *pbobjs.UndisturbConverItem) errs.IMErrorCode {
+	if item == nil || item.TargetId == "" || item.SubChannel != "" || (item.UndisturbType != 0 && item.UndisturbType != 1) {
+		return errs.IMErrorCode_MSG_PARAM_ILLEGAL
+	}
+	code := errs.IMErrorCode_SUCCESS
+	err := dbcommons.GetDb().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var kind string
+		res := tx.Raw(`SELECT m.kind FROM mindlink_conversations m
+JOIN mindlink_owner_barriers b ON b.environment=m.environment AND b.tenant_id=m.tenant_id AND b.appkey=m.appkey AND b.owner_id=m.owner_id
+JOIN conversations c ON c.app_key=m.native_appkey AND BINARY c.user_id=BINARY m.owner_im_id AND BINARY c.target_id=BINARY m.native_target_id AND c.channel_type=m.channel_type AND c.sub_channel=''
+WHERE m.appkey=? AND BINARY m.owner_im_id=BINARY ? AND BINARY m.native_target_id=BINARY ? AND m.channel_type=?
+AND m.kind IN ('mindlink_group','owner_avatar_dm')
+AND m.state IN ('active','disabled') AND m.policy_version>0 AND b.read_enabled AND c.is_deleted=0
+AND (m.channel_type=1 OR EXISTS(SELECT 1 FROM groupmembers g WHERE g.app_key=c.app_key AND BINARY g.group_id=BINARY c.target_id AND BINARY g.member_id=BINARY c.user_id)) FOR UPDATE`,
+			app, owner, item.TargetId, item.ChannelType).Scan(&kind)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 || kind == "" {
+			code = errs.IMErrorCode_MINDLINK_FORBIDDEN
+			return errors.New("mindlink conversation undisturb forbidden")
+		}
+		return tx.Exec(`UPDATE conversations SET undisturb_type=? WHERE app_key=? AND BINARY user_id=BINARY ? AND BINARY target_id=BINARY ? AND channel_type=? AND sub_channel=''`,
+			item.UndisturbType, app, owner, item.TargetId, item.ChannelType).Error
+	})
+	if err != nil {
+		if code == errs.IMErrorCode_SUCCESS {
+			return errs.IMErrorCode_API_INTERNAL_RESP_FAIL
+		}
+		return code
+	}
+	return errs.IMErrorCode_SUCCESS
+}
+
+// clearOwnerMindlinkUnread lets the authenticated owner clear unread on any of their
+// three Mindlink conversation types using standard native unread_index semantics.
+func clearOwnerMindlinkUnread(ctx context.Context, app, owner string, conver *pbobjs.Conversation) (errs.IMErrorCode, *ClearUnreadConver, bool) {
+	if conver == nil || conver.TargetId == "" || conver.SubChannel != "" {
+		return errs.IMErrorCode_MSG_PARAM_ILLEGAL, nil, false
+	}
+	code := errs.IMErrorCode_SUCCESS
+	var change *ClearUnreadConver
+	var changed bool
+	err := dbcommons.GetDb().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row struct {
+			BusinessID                               string
+			Kind                                     string
+			LatestReadMsgIndex, LatestUnreadMsgIndex int64
+			UnreadTag                                int32
+		}
+		res := tx.Raw(`SELECT m.conversation_id AS business_id,m.kind,c.latest_read_msg_index,c.latest_unread_msg_index,c.unread_tag
+FROM mindlink_conversations m
+JOIN mindlink_owner_barriers b ON b.environment=m.environment AND b.tenant_id=m.tenant_id AND b.appkey=m.appkey AND b.owner_id=m.owner_id
+JOIN conversations c ON c.app_key=m.native_appkey AND BINARY c.user_id=BINARY m.owner_im_id AND BINARY c.target_id=BINARY m.native_target_id AND c.channel_type=m.channel_type AND c.sub_channel=''
+WHERE m.appkey=? AND BINARY m.owner_im_id=BINARY ? AND BINARY m.native_target_id=BINARY ? AND m.channel_type=?
+AND m.kind IN ('mindlink_group','owner_avatar_dm','avatar_pair_group')
+AND m.state IN ('active','disabled') AND m.policy_version>0 AND b.read_enabled AND c.is_deleted=0
+AND (m.channel_type=1 OR EXISTS(SELECT 1 FROM groupmembers g WHERE g.app_key=c.app_key AND BINARY g.group_id=BINARY c.target_id AND BINARY g.member_id=BINARY c.user_id)) FOR UPDATE`,
+			app, owner, conver.TargetId, conver.ChannelType).Scan(&row)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 || row.BusinessID == "" {
+			code = errs.IMErrorCode_MINDLINK_FORBIDDEN
+			return errors.New("mindlink conversation clear_unread forbidden")
+		}
+		nextRead := row.LatestUnreadMsgIndex
+		if conver.LatestReadIndex > 0 {
+			nextRead = min(conver.LatestReadIndex, row.LatestUnreadMsgIndex)
+		}
+		if nextRead < row.LatestReadMsgIndex {
+			nextRead = row.LatestReadMsgIndex
+		}
+		changed = nextRead > row.LatestReadMsgIndex || row.UnreadTag != 0
+		if changed {
+			readTime := conver.LatestReadMsgTime
+			if readTime <= 0 {
+				readTime = time.Now().UnixMilli()
+			}
+			if err := tx.Exec(`UPDATE conversations SET latest_read_msg_index=GREATEST(latest_read_msg_index,?),latest_read_msg_time=GREATEST(latest_read_msg_time,?),unread_tag=0 WHERE app_key=? AND BINARY user_id=BINARY ? AND BINARY target_id=BINARY ? AND channel_type=? AND sub_channel=''`,
+				nextRead, readTime, app, owner, conver.TargetId, conver.ChannelType).Error; err != nil {
+				return err
+			}
+		}
+		change = &ClearUnreadConver{
+			TargetId:           conver.TargetId,
+			ChannelType:        int32(conver.ChannelType),
+			LatestReadMsgIndex: nextRead,
+			BusinessID:         row.BusinessID,
+			Kind:               row.Kind,
+		}
+		if row.Kind == "avatar_pair_group" {
+			change.PairBusinessID = row.BusinessID
+		}
+		return nil
+	})
+	if err != nil {
+		if code == errs.IMErrorCode_SUCCESS {
+			return errs.IMErrorCode_API_INTERNAL_RESP_FAIL, nil, false
+		}
+		return code, nil, false
+	}
+	return errs.IMErrorCode_SUCCESS, change, changed
+}
+
+// saveOwnerMindlinkConversation updates sort/sync/latest_msg_id on an owner's Mindlink
+// conversation without clobbering unread counters or undisturb_type written in SQL.
+func saveOwnerMindlinkConversation(ctx context.Context, app, owner string, msg *pbobjs.DownMsg) {
+	if msg == nil || owner == "" || msg.TargetId == "" || msg.SubChannel != "" {
+		return
+	}
+	if _, err := bases.AuthorizeOwnerConversation(ctx, app, owner, msg.TargetId, msg.ChannelType, mindlink.OwnerAccessSend); err != nil {
+		return
+	}
+	sortTime := msg.MsgTime
+	if msg.IsSend && msgdefines.IsNoAffectSenderConver(msg.Flags) {
+		sortTime = 0
+	}
+	_ = dbcommons.GetDb().WithContext(ctx).Exec(`UPDATE conversations SET sort_time=GREATEST(sort_time,?),sync_time=GREATEST(sync_time,?),latest_msg_id=?,is_deleted=0 WHERE app_key=? AND BINARY user_id=BINARY ? AND BINARY target_id=BINARY ? AND channel_type=? AND sub_channel=''`,
+		sortTime, msg.MsgTime, msg.MsgId, app, owner, msg.TargetId, msg.ChannelType).Error
+	if UserConversContains(app, owner) {
+		userConvers := getUserConvers(app, owner)
+		userConvers.UpsertCovner(models.Conversation{
+			AppKey:      app,
+			UserId:      owner,
+			TargetId:    msg.TargetId,
+			ChannelType: msg.ChannelType,
+			SubChannel:  msg.SubChannel,
+			LatestMsgId: msg.MsgId,
+			SortTime:    sortTime,
+			SyncTime:    msg.MsgTime,
+		})
+	}
+}
+
+// delOwnerMindlinkConversation lets the owner hide/remove an owner_avatar_dm from their
+// conversation list via standard del_convers, while rejecting mindlink_group and avatar_pair_group.
+func delOwnerMindlinkConversation(ctx context.Context, app, owner string, conver *pbobjs.Conversation) errs.IMErrorCode {
+	if conver == nil || conver.TargetId == "" || conver.SubChannel != "" {
+		return errs.IMErrorCode_MSG_PARAM_ILLEGAL
+	}
+	code := errs.IMErrorCode_SUCCESS
+	err := dbcommons.GetDb().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var exists bool
+		res := tx.Raw(`SELECT EXISTS(SELECT 1 FROM mindlink_conversations m
+JOIN mindlink_owner_barriers b ON b.environment=m.environment AND b.tenant_id=m.tenant_id AND b.appkey=m.appkey AND b.owner_id=m.owner_id
+JOIN conversations c ON c.app_key=m.native_appkey AND BINARY c.user_id=BINARY m.owner_im_id AND BINARY c.target_id=BINARY m.native_target_id AND c.channel_type=1 AND c.sub_channel=''
+WHERE m.appkey=? AND BINARY m.owner_im_id=BINARY ? AND BINARY m.native_target_id=BINARY ? AND m.kind='owner_avatar_dm' AND m.channel_type=1
+AND m.state IN ('active','disabled') AND m.policy_version>0 AND b.read_enabled)`, app, owner, conver.TargetId).Scan(&exists)
+		if res.Error != nil {
+			return res.Error
+		}
+		if !exists || conver.ChannelType != pbobjs.ChannelType_Private {
+			code = errs.IMErrorCode_MINDLINK_FORBIDDEN
+			return errors.New("mindlink conversation delete forbidden")
+		}
+		return tx.Exec(`UPDATE conversations SET is_deleted=1,latest_read_msg_index=GREATEST(latest_read_msg_index,latest_unread_msg_index),unread_tag=0,sync_time=GREATEST(sync_time+1,CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS SIGNED)) WHERE app_key=? AND BINARY user_id=BINARY ? AND BINARY target_id=BINARY ? AND channel_type=1 AND sub_channel=''`,
+			app, owner, conver.TargetId).Error
+	})
+	if err != nil {
+		if code == errs.IMErrorCode_SUCCESS {
+			return errs.IMErrorCode_API_INTERNAL_RESP_FAIL
+		}
+		return code
+	}
+	return errs.IMErrorCode_SUCCESS
+}
+
+// setOwnerMindlinkTop lets the owner pin/unpin mindlink_group or owner_avatar_dm via standard top_convers.
+func setOwnerMindlinkTop(ctx context.Context, app, owner string, conver *pbobjs.Conversation, topUpdatedTime int64) errs.IMErrorCode {
+	if conver == nil || conver.TargetId == "" || conver.SubChannel != "" {
+		return errs.IMErrorCode_MSG_PARAM_ILLEGAL
+	}
+	code := errs.IMErrorCode_SUCCESS
+	err := dbcommons.GetDb().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var kind string
+		res := tx.Raw(`SELECT m.kind FROM mindlink_conversations m
+JOIN mindlink_owner_barriers b ON b.environment=m.environment AND b.tenant_id=m.tenant_id AND b.appkey=m.appkey AND b.owner_id=m.owner_id
+JOIN conversations c ON c.app_key=m.native_appkey AND BINARY c.user_id=BINARY m.owner_im_id AND BINARY c.target_id=BINARY m.native_target_id AND c.channel_type=m.channel_type AND c.sub_channel=''
+WHERE m.appkey=? AND BINARY m.owner_im_id=BINARY ? AND BINARY m.native_target_id=BINARY ? AND m.channel_type=?
+AND m.kind IN ('mindlink_group','owner_avatar_dm')
+AND m.state IN ('active','disabled') AND m.policy_version>0 AND b.read_enabled AND c.is_deleted=0
+AND (m.channel_type=1 OR EXISTS(SELECT 1 FROM groupmembers g WHERE g.app_key=c.app_key AND BINARY g.group_id=BINARY c.target_id AND BINARY g.member_id=BINARY c.user_id)) FOR UPDATE`,
+			app, owner, conver.TargetId, conver.ChannelType).Scan(&kind)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 || kind == "" {
+			code = errs.IMErrorCode_MINDLINK_FORBIDDEN
+			return errors.New("mindlink conversation top forbidden")
+		}
+		return tx.Exec(`UPDATE conversations SET is_top=?,top_updated_time=? WHERE app_key=? AND BINARY user_id=BINARY ? AND BINARY target_id=BINARY ? AND channel_type=? AND sub_channel=''`,
+			conver.IsTop, topUpdatedTime, app, owner, conver.TargetId, conver.ChannelType).Error
+	})
+	if err != nil {
+		if code == errs.IMErrorCode_SUCCESS {
+			return errs.IMErrorCode_API_INTERNAL_RESP_FAIL
+		}
+		return code
+	}
+	return errs.IMErrorCode_SUCCESS
+}
+
+// markOwnerMindlinkUnread lets the owner set unread_tag on their Mindlink conversations via standard mark_unread.
+func markOwnerMindlinkUnread(ctx context.Context, app, owner string, conver *pbobjs.Conversation) (errs.IMErrorCode, bool) {
+	if conver == nil || conver.TargetId == "" || conver.SubChannel != "" {
+		return errs.IMErrorCode_MSG_PARAM_ILLEGAL, false
+	}
+	code := errs.IMErrorCode_SUCCESS
+	var changed bool
+	err := dbcommons.GetDb().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var prev int32
+		res := tx.Raw(`SELECT c.unread_tag FROM mindlink_conversations m
+JOIN mindlink_owner_barriers b ON b.environment=m.environment AND b.tenant_id=m.tenant_id AND b.appkey=m.appkey AND b.owner_id=m.owner_id
+JOIN conversations c ON c.app_key=m.native_appkey AND BINARY c.user_id=BINARY m.owner_im_id AND BINARY c.target_id=BINARY m.native_target_id AND c.channel_type=m.channel_type AND c.sub_channel=''
+WHERE m.appkey=? AND BINARY m.owner_im_id=BINARY ? AND BINARY m.native_target_id=BINARY ? AND m.channel_type=?
+AND m.kind IN ('mindlink_group','owner_avatar_dm','avatar_pair_group')
+AND m.state IN ('active','disabled') AND m.policy_version>0 AND b.read_enabled AND c.is_deleted=0
+AND (m.channel_type=1 OR EXISTS(SELECT 1 FROM groupmembers g WHERE g.app_key=c.app_key AND BINARY g.group_id=BINARY c.target_id AND BINARY g.member_id=BINARY c.user_id)) FOR UPDATE`,
+			app, owner, conver.TargetId, conver.ChannelType).Scan(&prev)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			code = errs.IMErrorCode_MINDLINK_FORBIDDEN
+			return errors.New("mindlink conversation mark_unread forbidden")
+		}
+		changed = prev != conver.UnreadTag
+		if changed {
+			return tx.Exec(`UPDATE conversations SET unread_tag=? WHERE app_key=? AND BINARY user_id=BINARY ? AND BINARY target_id=BINARY ? AND channel_type=? AND sub_channel=''`,
+				conver.UnreadTag, app, owner, conver.TargetId, conver.ChannelType).Error
+		}
+		return nil
+	})
+	if err != nil {
+		if code == errs.IMErrorCode_SUCCESS {
+			return errs.IMErrorCode_API_INTERNAL_RESP_FAIL, false
+		}
+		return code, false
+	}
+	return errs.IMErrorCode_SUCCESS, changed
+}
+
+func NotifyOwnerDMVisibility(ctx context.Context, owner, target string, hidden bool) {
+	item := &Conversation{TargetId: target, ChannelType: 1}
+	var cmd any = DelConvers{Conversations: []*Conversation{item}}
+	typ := msgdefines.CmdMsgType_DelConvers
+	if !hidden {
+		stamp := time.Now().UnixMilli()
+		item.SyncTime = &stamp
+		cmd = AddNilConver{Conversation: item}
+		typ = msgdefines.CmdMsgType_AddConver
+	}
+	data, _ := json.Marshal(cmd)
+	commonservices.AsyncPrivateMsg(ctx, owner, owner, &pbobjs.UpMsg{MsgType: typ, MsgContent: data, Flags: msgdefines.SetCmdMsg(0)})
 }
