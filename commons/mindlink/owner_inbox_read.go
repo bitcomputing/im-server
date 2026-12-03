@@ -2,6 +2,7 @@ package mindlink
 
 import (
 	"context"
+	"database/sql"
 	"google.golang.org/protobuf/proto"
 	"im-server/commons/pbdefines/pbobjs"
 )
@@ -27,23 +28,43 @@ func (f *NativeFence) OwnerInboxReadable(ctx context.Context, appkey, owner stri
 		return false, ErrUnknownResult
 	}
 	defer rows.Close()
-	found := false
-	for rows.Next() {
-		var raw []byte
-		var stored pbobjs.DownMsg
-		if rows.Scan(&raw) != nil || proto.Unmarshal(raw, &stored) != nil {
+	matchMsg := func(r *sql.Rows) (bool, error) {
+		found := false
+		for r.Next() {
+			var raw []byte
+			var stored pbobjs.DownMsg
+			if r.Scan(&raw) != nil || proto.Unmarshal(raw, &stored) != nil {
+				return false, ErrUnknownResult
+			}
+			if found {
+				return false, ErrUnknownResult
+			}
+			if !proto.Equal(&stored, msg) {
+				return false, nil
+			}
+			found = true
+		}
+		if r.Err() != nil {
 			return false, ErrUnknownResult
 		}
-		if found {
+		return found, nil
+	}
+	found, err := matchMsg(rows)
+	if err != nil || found {
+		return found, err
+	}
+	if msg.ChannelType == pbobjs.ChannelType_Private && msg.SubChannel == "" {
+		dmRows, dmErr := f.db.QueryContext(ctx, `SELECT i.msg_body FROM `+box+` i
+ JOIN mindlink_principals p ON p.native_appkey=i.app_key AND BINARY p.native_principal_id=BINARY i.target_id
+ JOIN mindlink_owner_barriers b ON b.environment=p.environment AND b.tenant_id=p.tenant_id AND b.appkey=p.appkey AND b.owner_id=p.owner_id
+ WHERE i.app_key=? AND BINARY i.user_id=? AND BINARY i.msg_id=? AND BINARY i.target_id=? AND i.channel_type=1 AND b.read_enabled=TRUE
+ AND EXISTS(SELECT 1 FROM mindlink_conversations m WHERE m.environment=p.environment AND m.tenant_id=p.tenant_id AND m.appkey=p.appkey AND m.owner_id=p.owner_id AND BINARY m.owner_im_id=BINARY i.user_id)`,
+			appkey, owner, msg.MsgId, msg.TargetId)
+		if dmErr != nil {
 			return false, ErrUnknownResult
 		}
-		if !proto.Equal(&stored, msg) {
-			return false, nil
-		}
-		found = true
+		defer dmRows.Close()
+		return matchMsg(dmRows)
 	}
-	if rows.Err() != nil {
-		return false, ErrUnknownResult
-	}
-	return found, nil
+	return false, nil
 }

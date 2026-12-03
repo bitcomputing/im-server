@@ -7,6 +7,7 @@ import (
 	"im-server/commons/bases"
 	"im-server/commons/configures"
 	"im-server/commons/errs"
+	"im-server/commons/mindlink"
 	"im-server/commons/pbdefines/pbobjs"
 	"im-server/services/commonservices"
 	"im-server/services/commonservices/msgdefines"
@@ -227,6 +228,25 @@ func QryConverV2(ctx context.Context, userId string, req *pbobjs.QryConverReq) (
 			for _, row := range rows {
 				if row.ChannelType == req.ChannelType {
 					return errs.IMErrorCode_SUCCESS, row
+				}
+			}
+			if req.ChannelType == pbobjs.ChannelType_Private {
+				if access, authErr := bases.AuthorizeOwnerConversation(ctx, appkey, userId, req.TargetId, req.ChannelType, mindlink.OwnerAccessRead); authErr == nil && access != nil && access.Kind == "owner_avatar_dm" {
+					var avatarIDs []string
+					if access.AvatarID != "" {
+						avatarIDs = []string{access.AvatarID}
+					}
+					return errs.IMErrorCode_SUCCESS, &pbobjs.Conversation{
+						UserId:      userId,
+						TargetId:    req.TargetId,
+						ChannelType: req.ChannelType,
+						Business: &pbobjs.ConversationBusiness{
+							Type:       "owner_avatar_dm",
+							BusinessId: access.BusinessID,
+							AvatarIds:  avatarIDs,
+							ReadOnly:   !access.WriteEnabled || access.State != "active",
+						},
+					}
 				}
 			}
 		}

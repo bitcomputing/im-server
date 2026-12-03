@@ -63,6 +63,7 @@ func ownerListRows(ctx context.Context, target string, kinds ...string) ([]*pbob
 			return err
 		}
 		defer rows.Close()
+		seenDM := make(map[string]bool)
 		for rows.Next() {
 			b := &pbobjs.ConversationBusiness{}
 			r := &pbobjs.Conversation{UserId: owner, Business: b}
@@ -90,6 +91,9 @@ func ownerListRows(ctx context.Context, target string, kinds ...string) ([]*pbob
 				if !(b.Type == "owner_avatar_dm" && len(roster) == 1 && r.ChannelType == pbobjs.ChannelType_Private || b.Type == "avatar_pair_group" && len(roster) == 2 && roster[0].AvatarID != roster[1].AvatarID && r.ChannelType == pbobjs.ChannelType_Group) {
 					return errors.New("invalid mapped conversation")
 				}
+				if b.Type == "owner_avatar_dm" {
+					seenDM[r.TargetId] = true
+				}
 			}
 			r.UnreadCount = max(0, r.LatestUnreadIndex-r.LatestReadIndex)
 			result = append(result, r)
@@ -99,6 +103,51 @@ func ownerListRows(ctx context.Context, target string, kinds ...string) ([]*pbob
 		}
 		if err := rows.Close(); err != nil {
 			return err
+		}
+		// Include direct native owner <-> avatar DMs that already have a conversations row
+		// even before mindlink_conversations has finished async reconciliation.
+		if len(kinds) == 0 || slices.Contains(kinds, "owner_avatar_dm") {
+			dmFilter := ""
+			dmArgs := []any{owner, app, owner}
+			if target != "" {
+				dmFilter = " AND BINARY p.native_principal_id=BINARY ?"
+				dmArgs = append(dmArgs, target)
+			}
+			dmRows, err := tx.Raw(`SELECT p.avatar_id,p.state,b.write_enabled,c.target_id,c.channel_type,c.sort_time,c.sync_time,c.is_top,c.top_updated_time,c.undisturb_type,c.latest_unread_msg_index,c.latest_read_msg_index,c.unread_tag,c.latest_read_msg_time
+FROM mindlink_principals p
+JOIN mindlink_owner_barriers b ON b.environment=p.environment AND b.tenant_id=p.tenant_id AND b.appkey=p.appkey AND b.owner_id=p.owner_id
+JOIN conversations c ON c.app_key=p.native_appkey AND BINARY c.user_id=BINARY ? AND BINARY c.target_id=BINARY p.native_principal_id AND c.channel_type=1 AND c.sub_channel='' AND c.is_deleted=0
+WHERE p.native_appkey=? AND b.read_enabled
+AND EXISTS(SELECT 1 FROM mindlink_conversations m WHERE m.environment=p.environment AND m.tenant_id=p.tenant_id AND m.appkey=p.appkey AND m.owner_id=p.owner_id AND BINARY m.owner_im_id=BINARY ?)`+dmFilter, dmArgs...).Rows()
+			if err != nil {
+				return err
+			}
+			defer dmRows.Close()
+			for dmRows.Next() {
+				var avatarID, state string
+				var writeEnabled bool
+				r := &pbobjs.Conversation{UserId: owner}
+				if err := dmRows.Scan(&avatarID, &state, &writeEnabled, &r.TargetId, &r.ChannelType, &r.SortTime, &r.SyncTime, &r.IsTop, &r.TopUpdatedTime, &r.UndisturbType, &r.LatestUnreadIndex, &r.LatestReadIndex, &r.UnreadTag, &r.LatestReadMsgTime); err != nil {
+					return err
+				}
+				if seenDM[r.TargetId] {
+					continue
+				}
+				seenDM[r.TargetId] = true
+				r.Business = &pbobjs.ConversationBusiness{
+					Type:      "owner_avatar_dm",
+					AvatarIds: []string{avatarID},
+					ReadOnly:  !writeEnabled || state != "active",
+				}
+				r.UnreadCount = max(0, r.LatestUnreadIndex-r.LatestReadIndex)
+				result = append(result, r)
+			}
+			if err := dmRows.Err(); err != nil {
+				return err
+			}
+			if err := dmRows.Close(); err != nil {
+				return err
+			}
 		}
 		for _, r := range result {
 			last, err := (dbs.SeenDao{DB: tx}).LatestPreview(app, owner, r.TargetId, "", r.ChannelType)
@@ -248,10 +297,29 @@ func addOwnerUnreadRows(ctx context.Context, view *UserConversations, visible ma
 		UndisturbType                            int32
 		UnreadTag                                int
 	}
-	err := dbcommons.GetDb().WithContext(ctx).Raw("SELECT c.target_id,c.channel_type,c.latest_unread_msg_index,c.latest_read_msg_index,c.undisturb_type,c.unread_tag"+ownerUnreadScope+" AND m.kind IN ('mindlink_group','owner_avatar_dm')", bases.GetAppKeyFromCtx(ctx), bases.GetRequesterIdFromCtx(ctx)).Scan(&rows).Error
+	appkey, owner := bases.GetAppKeyFromCtx(ctx), bases.GetRequesterIdFromCtx(ctx)
+	err := dbcommons.GetDb().WithContext(ctx).Raw("SELECT c.target_id,c.channel_type,c.latest_unread_msg_index,c.latest_read_msg_index,c.undisturb_type,c.unread_tag"+ownerUnreadScope+" AND m.kind IN ('mindlink_group','owner_avatar_dm')", appkey, owner).Scan(&rows).Error
 	if err != nil {
 		return err
 	}
+	var directDMs []struct {
+		TargetId                                 string
+		ChannelType                              pbobjs.ChannelType
+		LatestUnreadMsgIndex, LatestReadMsgIndex int64
+		UndisturbType                            int32
+		UnreadTag                                int
+	}
+	err = dbcommons.GetDb().WithContext(ctx).Raw(`SELECT c.target_id,c.channel_type,c.latest_unread_msg_index,c.latest_read_msg_index,c.undisturb_type,c.unread_tag
+FROM mindlink_principals p
+JOIN mindlink_owner_barriers b ON b.environment=p.environment AND b.tenant_id=p.tenant_id AND b.appkey=p.appkey AND b.owner_id=p.owner_id
+JOIN conversations c ON c.app_key=p.native_appkey AND BINARY c.user_id=BINARY ? AND BINARY c.target_id=BINARY p.native_principal_id AND c.channel_type=1 AND c.sub_channel=''
+WHERE p.native_appkey=? AND b.read_enabled AND c.is_deleted=0 AND (c.latest_unread_msg_index>c.latest_read_msg_index OR c.unread_tag>0)
+AND EXISTS(SELECT 1 FROM mindlink_conversations m WHERE m.environment=p.environment AND m.tenant_id=p.tenant_id AND m.appkey=p.appkey AND m.owner_id=p.owner_id AND BINARY m.owner_im_id=BINARY ?)`,
+		owner, appkey, owner).Scan(&directDMs).Error
+	if err != nil {
+		return err
+	}
+	rows = append(rows, directDMs...)
 	for i := range rows {
 		r := &rows[i]
 		key := getConverItemKey(r.TargetId, "", r.ChannelType)
@@ -296,6 +364,25 @@ func ownerPairUnread(ctx context.Context) (bool, error) {
 	return exists, err
 }
 
+func hasDirectOwnerAvatarDM(tx *gorm.DB, app, owner, target string, requireVisible bool) (bool, error) {
+	var exists bool
+	if requireVisible {
+		err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM mindlink_principals p
+JOIN mindlink_owner_barriers b ON b.environment=p.environment AND b.tenant_id=p.tenant_id AND b.appkey=p.appkey AND b.owner_id=p.owner_id
+JOIN conversations c ON c.app_key=p.native_appkey AND BINARY c.user_id=BINARY ? AND BINARY c.target_id=BINARY p.native_principal_id AND c.channel_type=1 AND c.sub_channel='' AND c.is_deleted=0
+WHERE p.native_appkey=? AND BINARY p.native_principal_id=BINARY ? AND b.read_enabled
+AND EXISTS(SELECT 1 FROM mindlink_conversations m WHERE m.environment=p.environment AND m.tenant_id=p.tenant_id AND m.appkey=p.appkey AND m.owner_id=p.owner_id AND BINARY m.owner_im_id=BINARY ?))`,
+			owner, app, target, owner).Scan(&exists).Error
+		return exists, err
+	}
+	err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM mindlink_principals p
+JOIN mindlink_owner_barriers b ON b.environment=p.environment AND b.tenant_id=p.tenant_id AND b.appkey=p.appkey AND b.owner_id=p.owner_id
+WHERE p.native_appkey=? AND BINARY p.native_principal_id=BINARY ? AND b.read_enabled
+AND EXISTS(SELECT 1 FROM mindlink_conversations m WHERE m.environment=p.environment AND m.tenant_id=p.tenant_id AND m.appkey=p.appkey AND m.owner_id=p.owner_id AND BINARY m.owner_im_id=BINARY ?))`,
+		app, target, owner).Scan(&exists).Error
+	return exists, err
+}
+
 // setOwnerMindlinkUndisturb allows the authenticated owner to toggle DND on their
 // mindlink_group (and owner_avatar_dm), while keeping avatar_pair_group permanently muted.
 func setOwnerMindlinkUndisturb(ctx context.Context, app, owner string, item *pbobjs.UndisturbConverItem) errs.IMErrorCode {
@@ -317,8 +404,17 @@ AND (m.channel_type=1 OR EXISTS(SELECT 1 FROM groupmembers g WHERE g.app_key=c.a
 			return res.Error
 		}
 		if res.RowsAffected != 1 || kind == "" {
-			code = errs.IMErrorCode_MINDLINK_FORBIDDEN
-			return errors.New("mindlink conversation undisturb forbidden")
+			if item.ChannelType == pbobjs.ChannelType_Private {
+				if ok, err := hasDirectOwnerAvatarDM(tx, app, owner, item.TargetId, true); err != nil {
+					return err
+				} else if ok {
+					kind = "owner_avatar_dm"
+				}
+			}
+			if kind == "" {
+				code = errs.IMErrorCode_MINDLINK_FORBIDDEN
+				return errors.New("mindlink conversation undisturb forbidden")
+			}
 		}
 		return tx.Exec(`UPDATE conversations SET undisturb_type=? WHERE app_key=? AND BINARY user_id=BINARY ? AND BINARY target_id=BINARY ? AND channel_type=? AND sub_channel=''`,
 			item.UndisturbType, app, owner, item.TargetId, item.ChannelType).Error
@@ -361,8 +457,26 @@ AND (m.channel_type=1 OR EXISTS(SELECT 1 FROM groupmembers g WHERE g.app_key=c.a
 			return res.Error
 		}
 		if res.RowsAffected != 1 || row.BusinessID == "" {
-			code = errs.IMErrorCode_MINDLINK_FORBIDDEN
-			return errors.New("mindlink conversation clear_unread forbidden")
+			allowed := false
+			if conver.ChannelType == pbobjs.ChannelType_Private {
+				if ok, err := hasDirectOwnerAvatarDM(tx, app, owner, conver.TargetId, true); err != nil {
+					return err
+				} else if ok {
+					cRes := tx.Raw(`SELECT latest_read_msg_index,latest_unread_msg_index,unread_tag FROM conversations WHERE app_key=? AND BINARY user_id=BINARY ? AND BINARY target_id=BINARY ? AND channel_type=1 AND sub_channel='' AND is_deleted=0 FOR UPDATE`,
+						app, owner, conver.TargetId).Scan(&row)
+					if cRes.Error != nil {
+						return cRes.Error
+					}
+					if cRes.RowsAffected == 1 {
+						row.Kind = "owner_avatar_dm"
+						allowed = true
+					}
+				}
+			}
+			if !allowed {
+				code = errs.IMErrorCode_MINDLINK_FORBIDDEN
+				return errors.New("mindlink conversation clear_unread forbidden")
+			}
 		}
 		nextRead := row.LatestUnreadMsgIndex
 		if conver.LatestReadIndex > 0 {
@@ -416,8 +530,8 @@ func saveOwnerMindlinkConversation(ctx context.Context, app, owner string, msg *
 	if msg.IsSend && msgdefines.IsNoAffectSenderConver(msg.Flags) {
 		sortTime = 0
 	}
-	_ = dbcommons.GetDb().WithContext(ctx).Exec(`UPDATE conversations SET sort_time=GREATEST(sort_time,?),sync_time=GREATEST(sync_time,?),latest_msg_id=?,is_deleted=0 WHERE app_key=? AND BINARY user_id=BINARY ? AND BINARY target_id=BINARY ? AND channel_type=? AND sub_channel=''`,
-		sortTime, msg.MsgTime, msg.MsgId, app, owner, msg.TargetId, msg.ChannelType).Error
+	_ = dbcommons.GetDb().WithContext(ctx).Exec(`INSERT INTO conversations(app_key,user_id,target_id,channel_type,sub_channel,sort_time,sync_time,latest_msg_id,is_deleted) VALUES(?,?,?,?,'',?,?,?,0) ON DUPLICATE KEY UPDATE sort_time=GREATEST(sort_time,VALUES(sort_time)),sync_time=GREATEST(sync_time,VALUES(sync_time)),latest_msg_id=VALUES(latest_msg_id),is_deleted=0`,
+		app, owner, msg.TargetId, msg.ChannelType, sortTime, msg.MsgTime, msg.MsgId).Error
 	if UserConversContains(app, owner) {
 		userConvers := getUserConvers(app, owner)
 		userConvers.UpsertCovner(models.Conversation{
@@ -449,6 +563,13 @@ WHERE m.appkey=? AND BINARY m.owner_im_id=BINARY ? AND BINARY m.native_target_id
 AND m.state IN ('active','disabled') AND m.policy_version>0 AND b.read_enabled)`, app, owner, conver.TargetId).Scan(&exists)
 		if res.Error != nil {
 			return res.Error
+		}
+		if !exists && conver.ChannelType == pbobjs.ChannelType_Private {
+			if ok, err := hasDirectOwnerAvatarDM(tx, app, owner, conver.TargetId, false); err != nil {
+				return err
+			} else if ok {
+				exists = true
+			}
 		}
 		if !exists || conver.ChannelType != pbobjs.ChannelType_Private {
 			code = errs.IMErrorCode_MINDLINK_FORBIDDEN
@@ -486,8 +607,17 @@ AND (m.channel_type=1 OR EXISTS(SELECT 1 FROM groupmembers g WHERE g.app_key=c.a
 			return res.Error
 		}
 		if res.RowsAffected != 1 || kind == "" {
-			code = errs.IMErrorCode_MINDLINK_FORBIDDEN
-			return errors.New("mindlink conversation top forbidden")
+			if conver.ChannelType == pbobjs.ChannelType_Private {
+				if ok, err := hasDirectOwnerAvatarDM(tx, app, owner, conver.TargetId, true); err != nil {
+					return err
+				} else if ok {
+					kind = "owner_avatar_dm"
+				}
+			}
+			if kind == "" {
+				code = errs.IMErrorCode_MINDLINK_FORBIDDEN
+				return errors.New("mindlink conversation top forbidden")
+			}
 		}
 		return tx.Exec(`UPDATE conversations SET is_top=?,top_updated_time=? WHERE app_key=? AND BINARY user_id=BINARY ? AND BINARY target_id=BINARY ? AND channel_type=? AND sub_channel=''`,
 			conver.IsTop, topUpdatedTime, app, owner, conver.TargetId, conver.ChannelType).Error
@@ -522,8 +652,23 @@ AND (m.channel_type=1 OR EXISTS(SELECT 1 FROM groupmembers g WHERE g.app_key=c.a
 			return res.Error
 		}
 		if res.RowsAffected != 1 {
-			code = errs.IMErrorCode_MINDLINK_FORBIDDEN
-			return errors.New("mindlink conversation mark_unread forbidden")
+			allowed := false
+			if conver.ChannelType == pbobjs.ChannelType_Private {
+				if ok, err := hasDirectOwnerAvatarDM(tx, app, owner, conver.TargetId, true); err != nil {
+					return err
+				} else if ok {
+					cRes := tx.Raw(`SELECT unread_tag FROM conversations WHERE app_key=? AND BINARY user_id=BINARY ? AND BINARY target_id=BINARY ? AND channel_type=1 AND sub_channel='' AND is_deleted=0 FOR UPDATE`,
+						app, owner, conver.TargetId).Scan(&prev)
+					if cRes.Error != nil {
+						return cRes.Error
+					}
+					allowed = cRes.RowsAffected == 1
+				}
+			}
+			if !allowed {
+				code = errs.IMErrorCode_MINDLINK_FORBIDDEN
+				return errors.New("mindlink conversation mark_unread forbidden")
+			}
 		}
 		changed = prev != conver.UnreadTag
 		if changed {
