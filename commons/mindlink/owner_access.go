@@ -15,10 +15,12 @@ const (
 )
 
 type OwnerConversationAccess struct {
-	BusinessID string
-	Kind       string
-	State      string
-	OwnerIMID  string
+	BusinessID   string
+	Kind         string
+	State        string
+	OwnerIMID    string
+	AvatarID     string
+	WriteEnabled bool
 }
 
 type CacheInvalidator func(appkey, userID, groupID string)
@@ -66,11 +68,42 @@ AND m.state IN ('active','disabled') AND m.policy_version>0`, appkey, target, ch
 		&access.BusinessID, &access.Kind, &access.State, &access.OwnerIMID, &readEnabled, &writeEnabled,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
+		// Allow direct owner <-> avatar native DM even before a mindlink_conversations row
+		// is lazily materialized, matching ordinary private chats.
+		if channelType == 1 {
+			var principalState, avatarID string
+			pErr := f.db.QueryRowContext(ctx, `SELECT p.state,p.avatar_id,b.read_enabled,b.write_enabled
+FROM mindlink_principals p
+JOIN mindlink_conversations m ON m.environment=p.environment AND m.tenant_id=p.tenant_id AND m.appkey=p.appkey AND m.owner_id=p.owner_id
+JOIN mindlink_owner_barriers b ON b.environment=p.environment AND b.tenant_id=p.tenant_id AND b.appkey=p.appkey AND b.owner_id=p.owner_id
+WHERE p.native_appkey=? AND BINARY p.native_principal_id=BINARY ? AND BINARY m.owner_im_id=BINARY ?
+LIMIT 1`, appkey, target, requester).Scan(&principalState, &avatarID, &readEnabled, &writeEnabled)
+			if errors.Is(pErr, sql.ErrNoRows) {
+				return nil, ErrForbidden
+			}
+			if pErr != nil {
+				return nil, ErrUnknownResult
+			}
+			if !readEnabled {
+				return nil, ErrForbidden
+			}
+			if action == OwnerAccessSend && (!writeEnabled || principalState != "active") {
+				return nil, ErrForbidden
+			}
+			return &OwnerConversationAccess{
+				Kind:         "owner_avatar_dm",
+				State:        principalState,
+				OwnerIMID:    requester,
+				AvatarID:     avatarID,
+				WriteEnabled: writeEnabled,
+			}, nil
+		}
 		return nil, ErrForbidden
 	}
 	if err != nil {
 		return nil, ErrUnknownResult
 	}
+	access.WriteEnabled = writeEnabled
 	if access.OwnerIMID != requester || !readEnabled {
 		return nil, ErrForbidden
 	}
