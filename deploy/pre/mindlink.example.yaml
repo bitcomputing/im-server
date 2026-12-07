@@ -1,0 +1,30 @@
+# Merge this block into the private /opt/conf/config.yml after replacing placeholders.
+# Activation also requires the matching BIZ build, original facts and native schema.
+mindlink:
+  enabled: false
+  trusts:
+    - issuer: REPLACE_WITH_PRE_ISSUER
+      kid: REPLACE_WITH_PRE_KID
+      audience: REPLACE_WITH_PRE_AUDIENCE
+      environment: pre
+      tenant_id: REPLACE_WITH_PRE_TENANT
+      appkey: REPLACE_WITH_PRE_APP
+      system_actor_id: REPLACE_WITH_PRE_SYSTEM_ACTOR
+      public_key_ed25519_base64: REPLACE_WITH_PRE_PUBLIC_KEY_BASE64
+      query_operations:
+        - operations.query
+        - messages.query
+        - history.read
+        - owner_dm.visibility.list
+      mutation_operations:
+        - principals.ensure
+        - principals.disable
+        - owner_dm.visibility.set
+        - conversation.ensure
+        - conversation.cancel
+        - messages.send
+        - stations.stopped
+  disable_authority_source:
+    enabled: false
+    program: /opt/mindlink-authority
+    config_path: /run/43chat-pre/authority.json
