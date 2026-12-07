@@ -13,10 +13,10 @@ services:
       IM_DB_HOST: ${IM_DB_HOST:?Set the verified pre database hostname}
       IM_DB_PORT: ${IM_DB_PORT:-3306}
     ports:
-      - "127.0.0.1:19001:9001"
-      - "127.0.0.1:19002:9002"
-      - "127.0.0.1:19003:9003"
-      - "127.0.0.1:18090:8090"
+      - "127.0.0.1:19101:9001"
+      - "127.0.0.1:19102:9002"
+      - "127.0.0.1:19103:9003"
+      - "127.0.0.1:18190:8090"
     volumes:
       - type: bind
         source: ${IM_CONFIG_FILE:?Set the protected runtime config file}
