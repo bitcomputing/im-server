@@ -15,12 +15,13 @@ func (v *Verifier) QueryMessageResult(ctx context.Context, db *sql.DB, auth *Aut
 		return nil, err
 	}
 	var native MessageNativeBinding
+	var body []byte
 	return v.queryOriginal(ctx, db, auth, func(tx *sql.Tx, original Claims, raw []byte) error {
 		c := auth.claims
 		if original.OperationType != OperationMessageSend || original.ActorKind != c.ActorKind || original.ActorID != c.ActorID || original.AvatarGeneration != c.AvatarGeneration || original.ExpectedPolicyVersion != c.ExpectedPolicyVersion || original.DesiredPolicyVersion != c.DesiredPolicyVersion {
 			return ErrRequestConflict
 		}
-		var body, binding []byte
+		var binding []byte
 		if err := tx.QueryRowContext(ctx, `SELECT request_body,native_binding FROM mindlink_message_outbox WHERE outbox_id=? AND issuer=? AND operation_id=?`, messageOutboxID(original), original.Issuer, original.OperationID).Scan(&body, &binding); err != nil {
 			return ErrUnknownResult
 		}
@@ -41,7 +42,7 @@ func (v *Verifier) QueryMessageResult(ctx context.Context, db *sql.DB, auth *Aut
 		if !readable {
 			return ErrForbidden
 		}
-		current, err := lockPolicyConversation(ctx, tx, original)
+		current, err := committedMessagePolicy(ctx, tx, original, body, native)
 		if err != nil {
 			return err
 		}

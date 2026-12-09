@@ -78,7 +78,7 @@ func (v *Verifier) MaterializeOwnerInbox(ctx context.Context, db *sql.DB, id str
 	if !readable {
 		return false, ErrForbidden
 	}
-	p, err := lockPolicyConversation(ctx, tx, c)
+	p, err := committedMessagePolicy(ctx, tx, c, body, native)
 	if err != nil {
 		return false, err
 	}

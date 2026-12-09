@@ -84,7 +84,7 @@ func (h *PolicyHTTP) SignalOwnerInboxWithPush(ctx context.Context, id string, si
 	if !readable {
 		return ErrForbidden
 	}
-	p, err := lockPolicyConversation(ctx, tx, c)
+	p, err := committedMessagePolicy(ctx, tx, c, body, native)
 	if err != nil {
 		return err
 	}

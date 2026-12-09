@@ -33,6 +33,23 @@ func authorizeMessage(ctx context.Context, tx *sql.Tx, c Claims, b *MessageSendR
 	if !reading && b != nil && b.ReplyTo != nil && !read {
 		return nil, ErrForbidden
 	}
+	if b != nil && len(b.DirectDM) != 0 {
+		p, native, err := directDMPolicy(ctx, tx, c, b.DirectDM, !reading)
+		if err != nil {
+			return nil, err
+		}
+		if !reading {
+			if err := authorizeMessageAppAndSender(ctx, tx, c.AppKey, native.SenderPrincipalID); err != nil {
+				return nil, err
+			}
+			if err := authorizeNativeDM(ctx, tx, c.AppKey, native); err != nil {
+				return nil, err
+			}
+		}
+		recipients := []string{p.ownerIM, p.native}
+		sort.Strings(recipients)
+		return &messageAuthority{kind: p.kind, native: native, recipients: recipients}, nil
+	}
 	p, err := lockPolicyConversation(ctx, tx, c)
 	if err != nil {
 		return nil, err
@@ -99,25 +116,8 @@ func authorizeMessage(ctx context.Context, tx *sql.Tx, c Claims, b *MessageSendR
 		return nil, ErrForbidden
 	}
 	if !reading {
-		var app string
-		var status int
-		err = tx.QueryRowContext(ctx, `SELECT app_key,app_status FROM apps WHERE app_key=? FOR SHARE`, c.AppKey).Scan(&app, &status)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrNotReady
-		}
-		if err != nil {
-			return nil, ErrUnknownResult
-		}
-		if app != c.AppKey || status != 0 {
-			return nil, ErrForbidden
-		}
-		var until int64
-		err = tx.QueryRowContext(ctx, `SELECT end_time FROM banusers WHERE app_key=? AND user_id=? AND scope_key='default' FOR SHARE`, c.AppKey, a.native.SenderPrincipalID).Scan(&until)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrUnknownResult
-		}
-		if err == nil && (until == 0 || until > time.Now().UnixMilli()) {
-			return nil, ErrForbidden
+		if err := authorizeMessageAppAndSender(ctx, tx, c.AppKey, a.native.SenderPrincipalID); err != nil {
+			return nil, err
 		}
 	}
 	switch p.kind {
@@ -218,4 +218,93 @@ func authorizeNativeDM(ctx context.Context, tx *sql.Tx, app string, native Messa
 	// Spec §六: Avatars are internal to the owner's account and never have friendrels rows;
 	// skip app-level msg_friend_check (consistent with native SendPrivateMsg for Mindlink DMs).
 	return nil
+}
+
+func authorizeMessageAppAndSender(ctx context.Context, tx *sql.Tx, appKey, sender string) error {
+	var app string
+	var status int
+	err := tx.QueryRowContext(ctx, `SELECT app_key,app_status FROM apps WHERE app_key=? FOR SHARE`, appKey).Scan(&app, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotReady
+	}
+	if err != nil {
+		return ErrUnknownResult
+	}
+	if app != appKey || status != 0 {
+		return ErrForbidden
+	}
+	var until int64
+	err = tx.QueryRowContext(ctx, `SELECT end_time FROM banusers WHERE app_key=? AND user_id=? AND scope_key='default' FOR SHARE`, appKey, sender).Scan(&until)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return ErrUnknownResult
+	}
+	if err == nil && (until == 0 || until > time.Now().UnixMilli()) {
+		return ErrForbidden
+	}
+	return nil
+}
+
+// The signed binding names both native identities. Resolve both against the
+// same managed account. The owner's existing Mindlink group supplies the
+// owner identity even when the private conversation projection is absent.
+func directDMPolicy(ctx context.Context, tx *sql.Tx, c Claims, ids []string, sending bool) (*policyConversation, MessageNativeBinding, error) {
+	var native MessageNativeBinding
+	if c.ActorKind != "avatar" || len(ids) != 2 || ids[0] == ids[1] {
+		return nil, native, ErrForbidden
+	}
+	senderClaims := c
+	senderClaims.TargetID = ids[0]
+	principal, err := lockPolicyPrincipal(ctx, tx, senderClaims)
+	if err != nil {
+		return nil, native, err
+	}
+	if principal.avatar != c.ActorID {
+		return nil, native, ErrForbidden
+	}
+	if sending && (principal.state != "active" || principal.generation != c.AvatarGeneration) {
+		return nil, native, ErrStalePolicy
+	}
+	var owner string
+	err = tx.QueryRowContext(ctx, `SELECT owner_im_id FROM mindlink_conversations WHERE environment=? AND tenant_id=? AND appkey=? AND owner_id=? AND kind='mindlink_group' AND BINARY owner_im_id=BINARY ? LIMIT 1 FOR SHARE`, c.Environment, c.TenantID, c.AppKey, c.OwnerID, ids[1]).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, native, ErrForbidden
+	}
+	if err != nil {
+		return nil, native, ErrUnknownResult
+	}
+	if sending {
+		var registered int
+		err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE app_key=? AND ((BINARY user_id=BINARY ? AND user_type=1) OR BINARY user_id=BINARY ?)`, c.AppKey, ids[0], owner).Scan(&registered)
+		if err != nil {
+			return nil, native, ErrUnknownResult
+		}
+		if registered != 2 {
+			return nil, native, ErrNotReady
+		}
+	}
+	native = MessageNativeBinding{ChannelType: 1, SenderPrincipalID: ids[0], TargetPrincipalID: owner, ConversationID: min(ids[0], owner) + ":" + max(ids[0], owner)}
+	if !validMessageNativeBinding(native) {
+		return nil, native, ErrInvalidRequest
+	}
+	return &policyConversation{kind: "owner_avatar_dm", native: ids[0], ownerIM: owner}, native, nil
+}
+
+func committedMessagePolicy(ctx context.Context, tx *sql.Tx, c Claims, body []byte, native MessageNativeBinding) (*policyConversation, error) {
+	if c.OperationType == OperationMessageSend {
+		var b MessageSendRequest
+		if json.Unmarshal(body, &b) != nil {
+			return nil, ErrUnknownResult
+		}
+		if len(b.DirectDM) != 0 {
+			policy, expected, err := directDMPolicy(ctx, tx, c, b.DirectDM, false)
+			if err != nil {
+				return nil, err
+			}
+			if native != expected {
+				return nil, ErrRequestConflict
+			}
+			return policy, nil
+		}
+	}
+	return lockPolicyConversation(ctx, tx, c)
 }

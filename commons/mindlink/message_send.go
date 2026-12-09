@@ -25,6 +25,7 @@ type MessageSendRequest struct {
 	RequestID              string         `json:"request_id"`
 	RequestDigest          string         `json:"request_digest"`
 	ParentDigest           string         `json:"parent_digest"`
+	DirectDM               []string       `json:"direct_dm,omitempty"`
 	DeliverySnapshotSHA256 string         `json:"delivery_snapshot_sha256"`
 	ConversationID         string         `json:"conversation_id"`
 	PolicyVersion          int64          `json:"policy_version"`
@@ -59,13 +60,20 @@ func (v *Verifier) ParseMessageSend(auth *Authorization) (*MessageSendRequest, e
 	if json.Unmarshal(auth.body, &fields) != nil {
 		return nil, ErrInvalidRequest
 	}
+	fieldCount := len(messageSendFields)
+	if _, ok := fields["direct_dm"]; ok {
+		fieldCount++
+		if c.ActorKind != "avatar" || len(body.DirectDM) != 2 || body.DirectDM[0] == body.DirectDM[1] || len(body.Mentions) != 0 {
+			return nil, ErrInvalidRequest
+		}
+	}
 	switch body.Version {
 	case MessageWireVersion:
-		if len(fields) != len(messageSendFields) || body.MessageType != "jg:text" || len(body.AssetIDs) != 0 {
+		if len(fields) != fieldCount || body.MessageType != "jg:text" || len(body.AssetIDs) != 0 {
 			return nil, ErrNotReady
 		}
 	case "mindlink-reliable-v2":
-		if len(fields) != len(messageSendFields)+1 || !validMessageAssets(&body) {
+		if len(fields) != fieldCount+1 || !validMessageAssets(&body) {
 			return nil, ErrInvalidRequest
 		}
 	default:
@@ -107,6 +115,9 @@ func MessageSendDigest(c Claims, body *MessageSendRequest) (string, error) {
 		body.ConversationID, body.PolicyVersion, body.ParentDigest, body.DeliverySnapshotSHA256, body.MessageType, body.Text, body.Mentions, reply, body.AssetIDs}
 	if body.Version == "mindlink-reliable-v2" {
 		values = append(values, body.Assets)
+	}
+	if len(body.DirectDM) != 0 {
+		values = append(values, body.DirectDM)
 	}
 	raw, err := json.Marshal(values)
 	if err != nil {

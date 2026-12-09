@@ -400,3 +400,72 @@ func TestMySQLReliableReplyAndOriginalConflict(t *testing.T) {
 		t.Fatalf("reply failure left history: %d %v", count, err)
 	}
 }
+
+func TestMySQLReliableDirectDMWithoutConversationProjection(t *testing.T) {
+	ctx := context.Background()
+	db, _, _, _, group := conversationFixture(t)
+	if _, err := db.Exec(`INSERT INTO mindlink_conversations(environment,tenant_id,appkey,owner_id,conversation_id,kind,channel_type,native_target_id,owner_im_id,policy_version,state,members_json) VALUES('dev','fixture-tenant','fixture-app','42',?,'mindlink_group',2,?,?,1,'active',?)`, strings.Repeat("f", 64), group.NativeTargetID, group.OwnerIMID, fixtureJSON(t, group.Members)); err != nil {
+		t.Fatal(err)
+	}
+	avatar := group.Members[0]
+	v, auth := currentMessageProof(t, avatar.AvatarID)
+	auth = changedMessageProof(t, v, auth, func(b *MessageSendRequest, _ *Claims) {
+		b.DirectDM = []string{avatar.PrincipalID, group.OwnerIMID}
+		b.Mentions = []string{}
+	})
+	wrong := changedMessageProof(t, v, auth, func(b *MessageSendRequest, _ *Claims) {
+		b.DirectDM[1] = group.Members[1].PrincipalID
+	})
+	if _, err := v.SendMessage(ctx, db, wrong); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("wrong destination: %v", err)
+	}
+	first, err := v.SendMessage(ctx, db, auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	native := MessageNativeBinding{ChannelType: 1, SenderPrincipalID: avatar.PrincipalID, TargetPrincipalID: group.OwnerIMID, ConversationID: min(avatar.PrincipalID, group.OwnerIMID) + ":" + max(avatar.PrincipalID, group.OwnerIMID)}
+	receipt, err := v.ValidateMessageSendResult(auth, first.Result, native)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := v.SendMessage(ctx, db, auth)
+	if err != nil || !again.Replayed || !bytes.Equal(first.Result, again.Result) {
+		t.Fatalf("retry did not recover original send: %v", err)
+	}
+	queryClaims := auth.claims
+	queryClaims.OperationType, queryClaims.Method, queryClaims.Path = OperationMessageQuery, "GET", MessageResultPathPrefix+queryClaims.RequestID
+	queryClaims.BodySHA256 = fmt.Sprintf("%x", sha256.Sum256(nil))
+	queryClaims.JTI = strings.Repeat("6", 64)
+	_, key := fixtureTrust()
+	token := fixtureToken(t, key, []byte(`{"alg":"EdDSA","typ":"mindlink-actor+jwt","kid":"fixture-key"}`), fixtureJSON(t, queryClaims))
+	query, err := v.Verify(fixtureRequest(t, token, "GET", queryClaims.Path, ""), OperationMessageQuery, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := v.QueryMessageResult(ctx, db, query)
+	if err != nil || !bytes.Equal(first.Result, recovered.Result) {
+		t.Fatalf("query failed without a DM projection: %v", err)
+	}
+	if materialized, err := v.MaterializeOwnerInbox(ctx, db, receipt.OutboxID); err != nil || !materialized {
+		t.Fatalf("owner inbox: %v %v", materialized, err)
+	}
+	h := NewPolicyHTTP(v, db)
+	if err := h.SignalOwnerInboxWithPush(ctx, receipt.OutboxID, func(_ context.Context, note OwnerNotification) error {
+		if note.OwnerIM != group.OwnerIMID || note.MsgId != receipt.MessageID {
+			t.Fatalf("wrong owner notification: %+v", note)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for query, want := range map[string]int{
+		"SELECT COUNT(*) FROM mindlink_conversations WHERE kind='owner_avatar_dm'": 0,
+		"SELECT COUNT(*) FROM p_hismsgs":                                           1,
+		"SELECT COUNT(*) FROM inboxmsgs":                                           1,
+	} {
+		var count int
+		if err := db.QueryRow(query).Scan(&count); err != nil || count != want {
+			t.Fatalf("%s: count=%d err=%v", query, count, err)
+		}
+	}
+}
