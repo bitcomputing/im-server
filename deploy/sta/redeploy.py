@@ -2,6 +2,7 @@
 """Check or deploy a prepared STA or PRE IM release on its Linux host."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,11 +10,15 @@ import re
 import shutil
 import signal
 import subprocess
+import tarfile
 import tempfile
 import time
 
 
 SERVICE = "im-server"
+# Both deployed IM environments use this preloaded Linux/amd64 runtime base.
+RUNTIME_IMAGE = "sha256:45c674cd6046875e63539e9c973bfb9d562f928295269945778671c79b265a0b"
+IMAGE_PIN = re.compile(r"^IM_SERVER_IMAGE=(.*)$", re.MULTILINE)
 PRE_LOCK = Path("/run/lock/43chat-im-pre-deploy.lock")
 PRE_NGINX_SITE = Path("/etc/nginx/conf.d/43chat-im-pre.conf")
 PRE_NGINX_MARKER = b"# Managed by deploy/pre/deploy.sh for 43chat pre."
@@ -47,6 +52,126 @@ def active_layout(root, environment, current):
     if envfile not in (release / f"{environment}-release.env", stack / ".env"):
         raise RuntimeError("active Compose environment file is outside the expected IM release")
     return release, files, envfile
+
+
+def read_release_env(path):
+    if not path.is_file() or path.resolve(strict=True) != path:
+        raise RuntimeError(f"missing or indirect release environment file: {path.name}")
+    text = path.read_text(encoding="utf-8")
+    values = IMAGE_PIN.findall(text)
+    if len(values) != 1:
+        raise RuntimeError(f"expected one IM_SERVER_IMAGE in {path.name}")
+    image = values[0].strip()
+    if len(image) > 1 and image[0] in ("'", '"') and image[-1] == image[0]:
+        image = image[1:-1]
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+        raise RuntimeError(f"{path.name} does not pin an image ID")
+    return text, image
+
+
+def release_needs_build(release, environment):
+    if release.is_symlink():
+        raise RuntimeError("release directory cannot be a symlink")
+    if not release.exists():
+        return True
+    _, image = read_release_env(release / f"{environment}-release.env")
+    result = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}", image],
+                            capture_output=True, text=True)
+    if result.returncode and "no such image" in result.stderr.lower():
+        return True
+    if result.returncode:
+        raise RuntimeError("could not check whether the release image is loaded")
+    if result.stdout.strip() != f"{image} linux/amd64":
+        raise RuntimeError("target image is not the pinned linux/amd64 image on this host")
+    return False
+
+
+def digest(path):
+    checksum = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            checksum.update(chunk)
+    return checksum.hexdigest()
+
+
+def prepare_release(root, environment, release, archive, checksum):
+    import fcntl
+
+    archive_pattern = rf"43chat-im-{environment}-{release.name}-[0-9a-f]{{32}}\.tar\.gz"
+    if (archive.parent != Path("/tmp") or not re.fullmatch(archive_pattern, archive.name)
+            or archive.is_symlink() or not archive.is_file()):
+        raise RuntimeError("unexpected upload archive")
+    lock_path = PRE_LOCK if environment == "pre" else root / "deployment.lock"
+    with lock_path.open("a+b" if environment == "pre" else "r+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        current = inspect_container(f"im-server-{environment}")
+        active, files, current_env = active_layout(root, environment, current)
+        if release == active or not release_needs_build(release, environment):
+            return
+
+        target_env = release / f"{environment}-release.env"
+        env_template, _ = read_release_env(target_env if release.exists() else current_env)
+        with tempfile.TemporaryDirectory(prefix=".prepare-", dir=release.parent) as folder:
+            staging = Path(folder)
+            copied = staging / "archive.tar.gz"
+            shutil.copyfile(archive, copied)
+            if digest(copied) != checksum:
+                raise RuntimeError("uploaded release archive checksum mismatch")
+            payload = staging / "release"
+            payload.mkdir()
+            with tarfile.open(copied, "r:gz") as bundle:
+                if any(not (member.isfile() or member.isdir()) for member in bundle.getmembers()):
+                    raise RuntimeError("release archive must contain regular files and directories")
+                bundle.extractall(payload, filter="data")
+            required = [file.relative_to(active) for file in files]
+            required.append("imserver")
+            if environment == "sta":
+                required.extend(["deploy/sta/db.py", "sql/imserver.sql"])
+            else:
+                required.append("deploy/pre/nginx-im.conf")
+            for name in required:
+                if not (payload / name).is_file() or (release.exists() and name != "imserver"
+                                                       and not (release / name).is_file()):
+                    raise RuntimeError(f"release is missing {name}")
+
+            base = subprocess.check_output(
+                ["docker", "image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}", RUNTIME_IMAGE],
+                text=True,
+            ).strip()
+            if base != f"{RUNTIME_IMAGE} linux/amd64":
+                raise RuntimeError("preloaded IM runtime image is missing or incompatible")
+            binary = digest(payload / "imserver")
+            # Build from the approved runtime base; archive contents do not control the Docker recipe.
+            (payload / "Dockerfile").write_text(
+                f"FROM {RUNTIME_IMAGE}\nCOPY imserver /opt/imserver\nRUN chmod 0755 /opt/imserver\n",
+                encoding="utf-8",
+            )
+            iidfile = staging / "image-id"
+            # The legacy builder resolves a local image ID in FROM without a registry lookup.
+            build_env = dict(os.environ, DOCKER_BUILDKIT="0")
+            subprocess.run([
+                "docker", "build", "--network=none", "--pull=false", "--iidfile", str(iidfile),
+                "--label", f"org.opencontainers.image.revision={release.name}",
+                "-t", f"43chat-im-{environment}:{release.name}", str(payload),
+            ], check=True, env=build_env, pass_fds=(lock.fileno(),))
+            image = iidfile.read_text(encoding="utf-8").strip()
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+                raise RuntimeError("Docker build did not return an image ID")
+            actual = subprocess.check_output(
+                ["docker", "run", "--rm", "--network", "none", "--read-only", "--entrypoint",
+                 "sha256sum", image, "/opt/imserver"], text=True,
+            ).split()
+            if not actual or actual[0] != binary:
+                raise RuntimeError("built image does not contain the uploaded IM binary")
+
+            prepared_env = payload / target_env.name
+            prepared_env.write_text(IMAGE_PIN.sub(f"IM_SERVER_IMAGE={image}", env_template), encoding="utf-8")
+            prepared_env.chmod(0o600)
+            if release.exists():
+                os.replace(prepared_env, target_env)
+            else:
+                os.rename(payload, release)
+            print(f"{environment.upper()} prepared release {release.name}, image {image}", flush=True)
 
 
 def check_database(root, helper):
@@ -217,8 +342,12 @@ def interrupt(signum, _frame):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--environment", choices=("sta", "pre"), default="sta")
-    parser.add_argument("--check", action="store_true", help="verify the selected release without deployment")
-    parser.add_argument("--release", help="full Git commit of an already prepared release directory")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="verify the selected release without deployment")
+    mode.add_argument("--build-status", action="store_true", help=argparse.SUPPRESS)
+    mode.add_argument("--prepare", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--archive-sha256", help=argparse.SUPPRESS)
+    parser.add_argument("--release", help="full Git commit of the release directory")
     args = parser.parse_args()
     if os.name != "posix" or os.geteuid() != 0:
         parser.exit(1, "Run this script as root on the IM deployment host.\n")
@@ -226,7 +355,20 @@ def main():
     signal.signal(signal.SIGTERM, interrupt)
     root = Path(f"/opt/43chat-im-{args.environment}")
     try:
-        redeploy(root, args.check, args.environment, args.release)
+        if args.build_status or args.prepare:
+            if not args.release or not re.fullmatch(r"[0-9a-f]{40}", args.release):
+                raise ValueError("preparation requires a full 40-character lowercase Git commit")
+            release = root / "releases" / args.release
+            if args.build_status:
+                current = inspect_container(f"im-server-{args.environment}")
+                active, _, _ = active_layout(root, args.environment, current)
+                print("build" if release != active and release_needs_build(release, args.environment) else "ready")
+            else:
+                if not re.fullmatch(r"[0-9a-f]{64}", args.archive_sha256 or ""):
+                    raise ValueError("preparation requires an archive SHA-256")
+                prepare_release(root, args.environment, release, args.prepare, args.archive_sha256)
+        else:
+            redeploy(root, args.check, args.environment, args.release)
     except BlockingIOError:
         parser.exit(1, f"Another {args.environment.upper()} deployment holds the deployment lock.\n")
     except (OSError, RuntimeError, ValueError, KeyError, IndexError, subprocess.CalledProcessError, KeyboardInterrupt) as error:
