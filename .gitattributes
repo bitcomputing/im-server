@@ -1,0 +1,2 @@
+/deploy/pre/deploy.sh text eol=lf
+/deploy/pre/nginx-im.conf text eol=lf

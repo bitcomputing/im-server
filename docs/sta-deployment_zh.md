@@ -46,6 +46,8 @@ Get-Content -Raw .\deploy\sta\redeploy.py | ssh xudong@39.98.68.96 'sudo -n pyth
 
 脚本根据现有容器找到固定的 STA 发布目录和 Compose 配置，拿到发布锁并确认镜像 ID 与数据库版本匹配后，只重建 `im-server`。容器达到健康状态后才报告成功。发布新提交时按后面的构建和发布步骤准备新制品。
 
+数据库检查支持 JSON 和 YAML 格式的 `config.yml`。使用 YAML 时，部署机的 Python 3 需安装 PyYAML，并将密码等字符串值加上引号。
+
 ## 准备与启动
 
 1. 在经核定的 RDS 实例上准备空库 `im_sta` 和同名账号，库字符集 `utf8mb4`、排序 `utf8mb4_0900_ai_ci`。账号绑定实测的容器出口。在准确转义的 `im\_sta` 库范围内授予 `SELECT, INSERT, UPDATE, DELETE, CREATE, INDEX, ALTER`，用于建表、写入和库内的启动迁移。STA 单实例的 IM、JuggleChat 和管理台各有一个连接池，`mysql.maxOpenConns` 接受 `1–32` 的整数。模板值为 `16`，单实例合计最多 48 条应用连接。调高前，按发布时最多同时运行的实例数乘以 3 个池和每池上限估算连接需求，核对 STA 账号上限及 RDS 实例余量。凭据经已有密钥渠道交付，受限配置目录权限 `0700`、文件 `0600`。用真实连接回查 TLS 和应用驱动能力，按部署时测得的 RDS 配置定连接方式。

@@ -31,7 +31,20 @@ def with_admin_password(sql, password):
 
 
 def load_config(path):
-    config = json.loads(Path(path).read_text(encoding="utf-8"))
+    raw = Path(path).read_text(encoding="utf-8")
+    try:
+        config = json.loads(raw)
+    except json.JSONDecodeError:
+        try:
+            import yaml
+        except ImportError:
+            raise ValueError("PyYAML is required for a YAML runtime configuration") from None
+        try:
+            config = yaml.safe_load(raw)
+        except yaml.YAMLError:
+            raise ValueError("invalid YAML runtime configuration") from None
+    if not isinstance(config, dict) or not isinstance(config.get("mysql"), dict):
+        raise ValueError("runtime configuration must contain a mysql mapping")
     if not isinstance(config.get("adminSecret"), str) or len(config["adminSecret"].strip()) < 32:
         raise ValueError("a dedicated sta adminSecret of at least 32 characters is required")
     db = config["mysql"]
@@ -43,8 +56,9 @@ def load_config(path):
         raise ValueError("database port out of range")
     if db["address"].lower() != RDS_ADDRESS:
         raise ValueError("database endpoint differs from the inspected sta RDS target")
-    if not db["password"] or any(c in db["password"] for c in "\r\n\0"):
-        raise ValueError("database password must be nonempty and contain no newline/NUL")
+    password = db.get("password")
+    if not isinstance(password, str) or not password or any(c in password for c in "\r\n\0"):
+        raise ValueError("database password must be a nonempty string without newline/NUL")
     limit = db.get("maxOpenConns")
     # IM, JuggleChat and the console each have a pool; leave room for deployment checks.
     if type(limit) is not int or not 1 <= limit <= 32:
