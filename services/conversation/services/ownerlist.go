@@ -56,21 +56,26 @@ func ownerListRows(ctx context.Context, target string, kinds ...string) ([]*pbob
 			filter += " AND m.kind IN ?"
 			args = append(args, kinds)
 		}
-		rows, err := tx.Raw("SELECT m.kind,m.conversation_id,m.members_json,m.state,b.write_enabled,c.target_id,c.channel_type,c.sort_time,c.sync_time,c.is_top,c.top_updated_time,c.undisturb_type,c.latest_unread_msg_index,c.latest_read_msg_index,c.unread_tag,c.latest_read_msg_time"+scope+
-			" JOIN conversations c ON c.app_key=m.native_appkey AND BINARY c.user_id=BINARY m.owner_im_id AND BINARY c.target_id=BINARY m.native_target_id AND c.channel_type=m.channel_type AND c.sub_channel='' AND c.is_deleted=0 "+allowed+
-			" AND m.state IN ('active','disabled') AND (m.channel_type=1 OR EXISTS (SELECT 1 FROM groupmembers g WHERE g.app_key=c.app_key AND BINARY g.group_id=BINARY c.target_id AND BINARY g.member_id=BINARY c.user_id))"+filter, args...).Rows()
+		rows, err := tx.Raw(`SELECT m.kind,m.conversation_id,m.members_json,m.state,b.write_enabled,m.native_target_id,m.channel_type,
+COALESCE(c.sort_time,0),COALESCE(c.sync_time,0),COALESCE(c.is_top,FALSE),COALESCE(c.top_updated_time,0),COALESCE(c.undisturb_type,0),
+COALESCE(c.latest_unread_msg_index,0),COALESCE(c.latest_read_msg_index,0),COALESCE(c.unread_tag,FALSE),COALESCE(c.latest_read_msg_time,0),
+COALESCE(c.latest_msg_id <> '',FALSE)`+scope+
+			` LEFT JOIN conversations c ON c.app_key=m.native_appkey AND BINARY c.user_id=BINARY m.owner_im_id AND BINARY c.target_id=BINARY m.native_target_id AND c.channel_type=m.channel_type AND c.sub_channel=''`+allowed+
+			` AND COALESCE(c.is_deleted,0)=0 AND m.state IN ('active','disabled')
+AND (m.kind='owner_avatar_dm' OR (c.id IS NOT NULL AND EXISTS (SELECT 1 FROM groupmembers g WHERE g.app_key=c.app_key AND BINARY g.group_id=BINARY c.target_id AND BINARY g.member_id=BINARY c.user_id)))`+filter, args...).Rows()
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		seenDM := make(map[string]bool)
+		dmHasMessage := make(map[string]bool)
 		for rows.Next() {
 			b := &pbobjs.ConversationBusiness{}
 			r := &pbobjs.Conversation{UserId: owner, Business: b}
 			var members []byte
 			var state string
-			var writeEnabled bool
-			if err := rows.Scan(&b.Type, &b.BusinessId, &members, &state, &writeEnabled, &r.TargetId, &r.ChannelType, &r.SortTime, &r.SyncTime, &r.IsTop, &r.TopUpdatedTime, &r.UndisturbType, &r.LatestUnreadIndex, &r.LatestReadIndex, &r.UnreadTag, &r.LatestReadMsgTime); err != nil {
+			var writeEnabled, hasMessage bool
+			if err := rows.Scan(&b.Type, &b.BusinessId, &members, &state, &writeEnabled, &r.TargetId, &r.ChannelType, &r.SortTime, &r.SyncTime, &r.IsTop, &r.TopUpdatedTime, &r.UndisturbType, &r.LatestUnreadIndex, &r.LatestReadIndex, &r.UnreadTag, &r.LatestReadMsgTime, &hasMessage); err != nil {
 				return err
 			}
 			b.ReadOnly = !writeEnabled || state == "disabled" || b.Type == "avatar_pair_group"
@@ -93,6 +98,7 @@ func ownerListRows(ctx context.Context, target string, kinds ...string) ([]*pbob
 				}
 				if b.Type == "owner_avatar_dm" {
 					seenDM[r.TargetId] = true
+					dmHasMessage[r.TargetId] = hasMessage
 				}
 			}
 			r.UnreadCount = max(0, r.LatestUnreadIndex-r.LatestReadIndex)
@@ -113,7 +119,7 @@ func ownerListRows(ctx context.Context, target string, kinds ...string) ([]*pbob
 				dmFilter = " AND BINARY p.native_principal_id=BINARY ?"
 				dmArgs = append(dmArgs, target)
 			}
-			dmRows, err := tx.Raw(`SELECT p.avatar_id,p.state,b.write_enabled,c.target_id,c.channel_type,c.sort_time,c.sync_time,c.is_top,c.top_updated_time,c.undisturb_type,c.latest_unread_msg_index,c.latest_read_msg_index,c.unread_tag,c.latest_read_msg_time
+			dmRows, err := tx.Raw(`SELECT p.avatar_id,p.state,b.write_enabled,c.target_id,c.channel_type,c.sort_time,c.sync_time,c.is_top,c.top_updated_time,c.undisturb_type,c.latest_unread_msg_index,c.latest_read_msg_index,c.unread_tag,c.latest_read_msg_time,COALESCE(c.latest_msg_id <> '',FALSE)
 FROM mindlink_principals p
 JOIN mindlink_owner_barriers b ON b.environment=p.environment AND b.tenant_id=p.tenant_id AND b.appkey=p.appkey AND b.owner_id=p.owner_id
 JOIN conversations c ON c.app_key=p.native_appkey AND BINARY c.user_id=BINARY ? AND BINARY c.target_id=BINARY p.native_principal_id AND c.channel_type=1 AND c.sub_channel='' AND c.is_deleted=0
@@ -125,15 +131,16 @@ AND EXISTS(SELECT 1 FROM mindlink_conversations m WHERE m.environment=p.environm
 			defer dmRows.Close()
 			for dmRows.Next() {
 				var avatarID, state string
-				var writeEnabled bool
+				var writeEnabled, hasMessage bool
 				r := &pbobjs.Conversation{UserId: owner}
-				if err := dmRows.Scan(&avatarID, &state, &writeEnabled, &r.TargetId, &r.ChannelType, &r.SortTime, &r.SyncTime, &r.IsTop, &r.TopUpdatedTime, &r.UndisturbType, &r.LatestUnreadIndex, &r.LatestReadIndex, &r.UnreadTag, &r.LatestReadMsgTime); err != nil {
+				if err := dmRows.Scan(&avatarID, &state, &writeEnabled, &r.TargetId, &r.ChannelType, &r.SortTime, &r.SyncTime, &r.IsTop, &r.TopUpdatedTime, &r.UndisturbType, &r.LatestUnreadIndex, &r.LatestReadIndex, &r.UnreadTag, &r.LatestReadMsgTime, &hasMessage); err != nil {
 					return err
 				}
 				if seenDM[r.TargetId] {
 					continue
 				}
 				seenDM[r.TargetId] = true
+				dmHasMessage[r.TargetId] = hasMessage
 				r.Business = &pbobjs.ConversationBusiness{
 					Type:      "owner_avatar_dm",
 					AvatarIds: []string{avatarID},
@@ -149,11 +156,18 @@ AND EXISTS(SELECT 1 FROM mindlink_conversations m WHERE m.environment=p.environm
 				return err
 			}
 		}
+		visible := result[:0]
 		for _, r := range result {
 			last, err := (dbs.SeenDao{DB: tx}).LatestPreview(app, owner, r.TargetId, "", r.ChannelType)
 			if err != nil {
 				return err
 			}
+			// Older admissions left empty inbox rows. Keep a single-target
+			// lookup available when opening the chat from an avatar card.
+			if target == "" && r.Business.Type == "owner_avatar_dm" && !dmHasMessage[r.TargetId] && last.MsgId == "" {
+				continue
+			}
+			visible = append(visible, r)
 			if last.MsgId == "" {
 				continue
 			}
@@ -167,7 +181,12 @@ AND EXISTS(SELECT 1 FROM mindlink_conversations m WHERE m.environment=p.environm
 			msg.IsSend = msg.SenderId == owner
 			msg.TargetId = r.TargetId
 			r.Msg = msg
+			if r.Business.Type == "owner_avatar_dm" && !dmHasMessage[r.TargetId] {
+				// Native sends can commit history before the async inbox write.
+				r.SortTime, r.SyncTime = msg.MsgTime, max(r.SyncTime, msg.MsgTime)
+			}
 		}
+		result = visible
 		return nil
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	return result, ready, err
@@ -530,9 +549,15 @@ func saveOwnerMindlinkConversation(ctx context.Context, app, owner string, msg *
 	if msg.IsSend && msgdefines.IsNoAffectSenderConver(msg.Flags) {
 		sortTime = 0
 	}
-	_ = dbcommons.GetDb().WithContext(ctx).Exec(`INSERT INTO conversations(app_key,user_id,target_id,channel_type,sub_channel,sort_time,sync_time,latest_msg_id,is_deleted) VALUES(?,?,?,?,'',?,?,?,0) ON DUPLICATE KEY UPDATE sort_time=GREATEST(sort_time,VALUES(sort_time)),sync_time=GREATEST(sync_time,VALUES(sync_time)),latest_msg_id=VALUES(latest_msg_id),is_deleted=0`,
-		app, owner, msg.TargetId, msg.ChannelType, sortTime, msg.MsgTime, msg.MsgId).Error
-	if UserConversContains(app, owner) {
+	// A delayed native send can arrive after the owner has removed this DM.
+	res := dbcommons.GetDb().WithContext(ctx).Exec(`INSERT INTO conversations(app_key,user_id,target_id,channel_type,sub_channel,sort_time,sync_time,latest_msg_id,is_deleted)
+VALUES(?,?,?,?,'',?,?,?,0) ON DUPLICATE KEY UPDATE
+is_deleted=IF(channel_type=1 AND is_deleted=1 AND VALUES(sync_time)<=sync_time,1,0),
+latest_msg_id=IF(is_deleted=0 AND VALUES(sync_time)>=sync_time,VALUES(latest_msg_id),latest_msg_id),
+sort_time=IF(is_deleted=0,GREATEST(sort_time,VALUES(sort_time)),sort_time),
+sync_time=GREATEST(sync_time,VALUES(sync_time))`,
+		app, owner, msg.TargetId, msg.ChannelType, sortTime, msg.MsgTime, msg.MsgId)
+	if res.Error == nil && res.RowsAffected > 0 && UserConversContains(app, owner) {
 		userConvers := getUserConvers(app, owner)
 		userConvers.UpsertCovner(models.Conversation{
 			AppKey:      app,
@@ -575,8 +600,10 @@ AND m.state IN ('active','disabled') AND m.policy_version>0 AND b.read_enabled)`
 			code = errs.IMErrorCode_MINDLINK_FORBIDDEN
 			return errors.New("mindlink conversation delete forbidden")
 		}
-		return tx.Exec(`UPDATE conversations SET is_deleted=1,latest_read_msg_index=GREATEST(latest_read_msg_index,latest_unread_msg_index),unread_tag=0,sync_time=GREATEST(sync_time+1,CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS SIGNED)) WHERE app_key=? AND BINARY user_id=BINARY ? AND BINARY target_id=BINARY ? AND channel_type=1 AND sub_channel=''`,
-			app, owner, conver.TargetId).Error
+		return tx.Exec(`INSERT INTO conversations(app_key,user_id,target_id,channel_type,sub_channel,is_deleted,sync_time)
+VALUES(?,?,?,1,'',1,CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS SIGNED))
+ON DUPLICATE KEY UPDATE is_deleted=1,latest_read_msg_index=GREATEST(latest_read_msg_index,latest_unread_msg_index),unread_tag=0,
+sync_time=GREATEST(sync_time+1,VALUES(sync_time))`, app, owner, conver.TargetId).Error
 	})
 	if err != nil {
 		if code == errs.IMErrorCode_SUCCESS {

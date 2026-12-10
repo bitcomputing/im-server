@@ -3,6 +3,7 @@ package mindlink
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"sync/atomic"
 )
@@ -60,12 +61,13 @@ func (f *NativeFence) AuthorizeOwnerConversation(ctx context.Context, appkey, re
 	}
 	var access OwnerConversationAccess
 	var readEnabled, writeEnabled bool
-	err := f.db.QueryRowContext(ctx, `SELECT m.conversation_id,m.kind,m.state,m.owner_im_id,b.read_enabled,b.write_enabled
+	var membersJSON []byte
+	err := f.db.QueryRowContext(ctx, `SELECT m.conversation_id,m.kind,m.state,m.owner_im_id,b.read_enabled,b.write_enabled,m.members_json
 FROM mindlink_conversations m
 JOIN mindlink_owner_barriers b ON b.environment=m.environment AND b.tenant_id=m.tenant_id AND b.appkey=m.appkey AND b.owner_id=m.owner_id
 WHERE m.appkey=? AND BINARY m.native_target_id=BINARY ? AND m.channel_type=?
 AND m.state IN ('active','disabled') AND m.policy_version>0`, appkey, target, channelType).Scan(
-		&access.BusinessID, &access.Kind, &access.State, &access.OwnerIMID, &readEnabled, &writeEnabled,
+		&access.BusinessID, &access.Kind, &access.State, &access.OwnerIMID, &readEnabled, &writeEnabled, &membersJSON,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		// Allow direct owner <-> avatar native DM even before a mindlink_conversations row
@@ -114,6 +116,12 @@ LIMIT 1`, appkey, target, requester).Scan(&principalState, &avatarID, &readEnabl
 		}
 		if !member {
 			return nil, ErrForbidden
+		}
+	}
+	if access.Kind == "owner_avatar_dm" {
+		var members []ConversationMember
+		if json.Unmarshal(membersJSON, &members) == nil && len(members) == 1 && members[0].PrincipalID == target {
+			access.AvatarID = members[0].AvatarID
 		}
 	}
 	if action == OwnerAccessSend {

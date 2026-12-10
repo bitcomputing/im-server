@@ -35,18 +35,38 @@ ALB 终止 TLS，按域名转发 HTTP 到部署机 Nginx 的 80 端口。将 `de
 
 2026-11-19，补齐 `/health` 转发后，公网 GET 和 OPTIONS 探测、已登录页面的 SDK 连接及刷新重连通过。回滚经过和验收范围见 [STA-IM-003 验收记录](sta-web-reconnect-20261119.md)。
 
-## 重建当前 STA IM 容器
+## 手动部署 STA 和 PRE 的 IM
 
-从包含脚本的本机仓库目录执行。第一条检查现场配置和数据库，第二条会重建当前镜像对应的 STA IM 容器，客户端会短暂重连。
+在本机仓库根目录用 PowerShell 执行。脚本通过 SSH 连接部署机，从现有容器定位当前发布配置及 Compose 文件。
 
 ```powershell
-Get-Content -Raw .\deploy\sta\redeploy.py | ssh xudong@39.98.68.96 'sudo -n python3 -B - --check'
-Get-Content -Raw .\deploy\sta\redeploy.py | ssh xudong@39.98.68.96 'sudo -n python3 -B -'
+.\deploy\im.ps1 -Environment sta -Check
+.\deploy\im.ps1 -Environment sta
+.\deploy\im.ps1 -Environment pre -Check
+.\deploy\im.ps1 -Environment pre
 ```
 
-脚本根据现有容器找到固定的 STA 发布目录和 Compose 配置，拿到发布锁并确认镜像 ID 与数据库版本匹配后，只重建 `im-server`。容器达到健康状态后才报告成功。发布新提交时按后面的构建和发布步骤准备新制品。
+带 `-Check` 只做预检。省略 `-Release` 时，`sta` 和 `pre` 分别选本地同名分支的最新提交，无需切换当前检出的分支。用 `-Current` 可重建正在运行的镜像，客户端会短暂重连。
 
-数据库检查支持 JSON 和 YAML 格式的 `config.yml`。使用 YAML 时，部署机的 Python 3 需安装 PyYAML，并将密码等字符串值加上引号。
+```powershell
+.\deploy\im.ps1 -Environment sta -Current -Check
+.\deploy\im.ps1 -Environment sta -Current
+```
+
+正式发布会复用部署机上已加载的目标镜像。目标发布目录或镜像缺失时，脚本在本机用临时 Git 工作树检出所选提交，按 `go.mod` 指定的 Go 版本编译 `linux/amd64` 二进制，上传后用预装的 IM 运行时底座构建镜像，再执行部署检查。本机需要 Git、Go、tar 和 OpenSSH。`-Check` 仅检查现有制品。
+
+自动生成的发布目录位于 `/opt/43chat-im-<环境>/releases/<完整提交号>`。自动准备会使用同环境现有的发布配置，`IM_SERVER_IMAGE` 指向新镜像。已有目录缺少发布配置时脚本会停止，便于核查原目录。也可以手工准备发布目录和镜像。GitHub CI 中的镜像构建仅做验证。
+
+如需让预检和部署始终使用同一个提交，或部署本地已有的其他提交，请传 `-Release`。
+
+```powershell
+$release = '填入本地已有的 40 位小写提交号'
+.\deploy\im.ps1 -Environment sta -Release $release -Check
+.\deploy\im.ps1 -Environment sta -Release $release
+# 发布到 PRE 时，将 -Environment 改为 pre。
+```
+
+发布新版本沿用当前环境启用的 Compose 文件组合。STA 在切换前检查现有数据库和目标版本的配置兼容性，容器健康后按目标版本复查 schema。使用 YAML 配置时，部署机的 Python 3 需安装 PyYAML，并将密码等字符串值加上引号。PRE 在容器健康后检查并重载专用 Nginx 站点，路由检查失败会恢复原站点配置。Nginx 恢复不会切回旧镜像。
 
 ## 准备与启动
 

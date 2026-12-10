@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-func conversationProof(t *testing.T) (*Verifier, *Authorization, *DisableAuthoritySource) {
+func conversationProof(t *testing.T, kind string) (*Verifier, *Authorization, *DisableAuthoritySource) {
 	t.Helper()
 	trust, key := fixtureTrust()
 	trust.MutationOperations = []string{OperationConversationEnsure}
@@ -35,6 +35,11 @@ func conversationProof(t *testing.T) (*Verifier, *Authorization, *DisableAuthori
 		t.Fatal("fixture claims")
 	}
 	b := ConversationEnsureRequest{OperationID: c.OperationID, RequestID: c.RequestID, ConversationID: c.TargetID, Kind: "avatar_pair_group", NativeTargetID: "mg" + strings.Repeat("4", 30), OwnerIMID: "owner-native", DesiredPolicyVersion: 1, Members: []ConversationMember{{"A", "ma" + strings.Repeat("5", 30), 1, 1}, {"B", "ma" + strings.Repeat("6", 30), 1, 1}}}
+	if kind == "owner_avatar_dm" {
+		b.Kind = kind
+		b.Members = b.Members[:1]
+		b.NativeTargetID = b.Members[0].PrincipalID
+	}
 	b.RequestDigest, err = ConversationEnsureDigest(c, &b)
 	if err != nil {
 		t.Fatal(err)
@@ -57,8 +62,13 @@ func conversationProof(t *testing.T) (*Verifier, *Authorization, *DisableAuthori
 
 func conversationFixture(t *testing.T) (*sql.DB, *Verifier, *Authorization, *DisableAuthoritySource, *ConversationEnsureRequest) {
 	t.Helper()
+	return conversationFixtureWithKind(t, "avatar_pair_group")
+}
+
+func conversationFixtureWithKind(t *testing.T, kind string) (*sql.DB, *Verifier, *Authorization, *DisableAuthoritySource, *ConversationEnsureRequest) {
+	t.Helper()
 	db := nativeFixture(t)
-	v, auth, source := conversationProof(t)
+	v, auth, source := conversationProof(t, kind)
 	b, err := v.ParseConversationEnsure(auth)
 	if err != nil {
 		t.Fatal(err)
@@ -166,5 +176,19 @@ func TestMySQLConversationFailureLeavesNoPartialGroup(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMySQLOwnerDMEnsureLeavesInboxEmpty(t *testing.T) {
+	db, v, auth, source, b := conversationFixtureWithKind(t, "owner_avatar_dm")
+	if _, err := v.transactConversationEnsure(context.Background(), db, auth, source); err != nil {
+		t.Fatal(err)
+	}
+	var policy, inbox int
+	if err := db.QueryRow("SELECT policy_version FROM mindlink_conversations WHERE conversation_id=?", b.ConversationID).Scan(&policy); err != nil || policy != 1 {
+		t.Fatalf("DM policy=%d, err=%v", policy, err)
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM conversations WHERE app_key='fixture-app' AND user_id=? AND target_id=? AND channel_type=1", b.OwnerIMID, b.NativeTargetID).Scan(&inbox); err != nil || inbox != 0 {
+		t.Fatalf("DM inbox before first send=%d, err=%v", inbox, err)
 	}
 }
