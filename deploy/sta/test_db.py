@@ -1,3 +1,4 @@
+import importlib.util
 import json
 from pathlib import Path
 import tempfile
@@ -25,6 +26,25 @@ class StaDatabaseTests(unittest.TestCase):
         ):
             with self.subTest(name=name, user=user, address=address), self.assertRaises(ValueError):
                 self.load(name, user, address)
+
+    @unittest.skipUnless(importlib.util.find_spec("yaml"), "PyYAML is required for YAML tests")
+    def test_yaml_runtime_config_keeps_sta_validation(self):
+        fixture = (
+            "adminSecret: fixture-secret-01234567890123456789\n"
+            "mysql:\n"
+            "  name: im_sta\n"
+            "  user: im_sta\n"
+            f"  address: {db.RDS_ADDRESS}\n"
+            "  password: 'fixture: #literal'\n"
+            "  maxOpenConns: 16\n"
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.yml"
+            path.write_text(fixture, encoding="utf-8")
+            self.assertEqual(db.load_config(path)["mysql"]["password"], "fixture: #literal")
+            path.write_text(fixture.replace("user: im_sta", "user: root"), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "dedicated"):
+                db.load_config(path)
 
     def test_exact_library_grants(self):
         db.validate_grants([r"GRANT SELECT ON `im\_sta`.* TO 'im_sta'@'host'"], 'im_sta')
