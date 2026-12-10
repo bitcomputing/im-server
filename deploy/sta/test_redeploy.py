@@ -75,6 +75,27 @@ class RedeployTests(unittest.TestCase):
             labels[name] = labels[name].replace(str(self.release), str(release))
         return container
 
+    def test_build_status_requires_a_missing_release_or_image(self):
+        release = self.root / "releases" / ("c" * 40)
+        self.assertTrue(redeploy.release_needs_build(release, "sta"))
+        release.mkdir()
+        envfile = release / "sta-release.env"
+        envfile.write_text(f"IM_SERVER_IMAGE={self.image}\n", encoding="utf-8")
+        self.run.return_value = subprocess.CompletedProcess([], 0, f"{self.image} linux/amd64\n", "")
+        self.assertFalse(redeploy.release_needs_build(release, "sta"))
+        self.run.return_value = subprocess.CompletedProcess([], 1, "", "No such image")
+        self.assertTrue(redeploy.release_needs_build(release, "sta"))
+        self.run.return_value = subprocess.CompletedProcess([], 1, "", "Cannot connect to Docker")
+        with self.assertRaises(RuntimeError):
+            redeploy.release_needs_build(release, "sta")
+
+    def test_build_status_preserves_incomplete_release(self):
+        release = self.root / "releases" / ("c" * 40)
+        release.mkdir()
+        with self.assertRaisesRegex(RuntimeError, "release environment file"):
+            redeploy.release_needs_build(release, "sta")
+        self.run.assert_not_called()
+
     def test_check_only_reads_active_release_and_database(self):
         self.outputs(self.image)
         with patch.dict(os.environ, {"IM_SERVER_IMAGE": "wrong", "MINDLINK_AUTHORITY_DSN": "wrong"}):

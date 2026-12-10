@@ -46,22 +46,24 @@ ALB 终止 TLS，按域名转发 HTTP 到部署机 Nginx 的 80 端口。将 `de
 .\deploy\im.ps1 -Environment pre
 ```
 
-带 `-Check` 只做预检。省略 `-Release` 时，`sta` 和 `pre` 分别选本地同名分支的最新提交，无需切换当前检出的分支。目标提交须已在部署机准备为发布目录。用 `-Current` 可重建正在运行的镜像，客户端会短暂重连。
+带 `-Check` 只做预检。省略 `-Release` 时，`sta` 和 `pre` 分别选本地同名分支的最新提交，无需切换当前检出的分支。用 `-Current` 可重建正在运行的镜像，客户端会短暂重连。
 
 ```powershell
 .\deploy\im.ps1 -Environment sta -Current -Check
 .\deploy\im.ps1 -Environment sta -Current
 ```
 
-发新版本时，从目标源码提交构建 `linux/amd64` 镜像，将制品传到部署机并加载，或在部署机构建。把同版的 Compose、数据库脚本及 SQL（STA）或 Nginx 模板（PRE）放进 `/opt/43chat-im-<环境>/releases/<完整提交号>`，保持现有的 `deploy/<环境>` 目录结构。发布根目录使用 `sta-release.env` 或 `pre-release.env`，将 `IM_SERVER_IMAGE` 设为已加载镜像的 `sha256:...` ID。统一脚本部署准备好的制品，GitHub CI 中的镜像构建仅做验证。
+正式发布会复用部署机上已加载的目标镜像。目标发布目录或镜像缺失时，脚本在本机用临时 Git 工作树检出所选提交，按 `go.mod` 指定的 Go 版本编译 `linux/amd64` 二进制，上传后用预装的 IM 运行时底座构建镜像，再执行部署检查。本机需要 Git、Go、tar 和 OpenSSH。`-Check` 仅检查现有制品。
 
-如需让预检和部署始终使用同一个提交，或部署其他已准备的提交，请传 `-Release`。
+自动生成的发布目录位于 `/opt/43chat-im-<环境>/releases/<完整提交号>`。自动准备会使用同环境现有的发布配置，`IM_SERVER_IMAGE` 指向新镜像。已有目录缺少发布配置时脚本会停止，便于核查原目录。也可以手工准备发布目录和镜像。GitHub CI 中的镜像构建仅做验证。
+
+如需让预检和部署始终使用同一个提交，或部署本地已有的其他提交，请传 `-Release`。
 
 ```powershell
-$release = '填入已经准备好的 40 位小写提交号'
+$release = '填入本地已有的 40 位小写提交号'
 .\deploy\im.ps1 -Environment sta -Release $release -Check
 .\deploy\im.ps1 -Environment sta -Release $release
-# 发布到 PRE 时，将 -Environment 改为 pre，并使用 PRE 的发布目录。
+# 发布到 PRE 时，将 -Environment 改为 pre。
 ```
 
 发布新版本沿用当前环境启用的 Compose 文件组合。STA 在切换前检查现有数据库和目标版本的配置兼容性，容器健康后按目标版本复查 schema。使用 YAML 配置时，部署机的 Python 3 需安装 PyYAML，并将密码等字符串值加上引号。PRE 在容器健康后检查并重载专用 Nginx 站点，路由检查失败会恢复原站点配置。Nginx 恢复不会切回旧镜像。
