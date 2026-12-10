@@ -46,9 +46,16 @@ ALB 终止 TLS，按域名转发 HTTP 到部署机 Nginx 的 80 端口。将 `de
 .\deploy\im.ps1 -Environment pre
 ```
 
-带 `-Check` 只做预检。省略 `-Release` 时锁定当前镜像，部署命令会重建对应环境的 IM 容器，客户端需要短暂重连。
+带 `-Check` 只做预检。省略 `-Release` 时，`sta` 和 `pre` 分别选本地同名分支的最新提交，无需切换当前检出的分支。目标提交须已在部署机准备为发布目录。用 `-Current` 可重建正在运行的镜像，客户端会短暂重连。
+
+```powershell
+.\deploy\im.ps1 -Environment sta -Current -Check
+.\deploy\im.ps1 -Environment sta -Current
+```
 
 发新版本时，从目标源码提交构建 `linux/amd64` 镜像，将制品传到部署机并加载，或在部署机构建。把同版的 Compose、数据库脚本及 SQL（STA）或 Nginx 模板（PRE）放进 `/opt/43chat-im-<环境>/releases/<完整提交号>`，保持现有的 `deploy/<环境>` 目录结构。发布根目录使用 `sta-release.env` 或 `pre-release.env`，将 `IM_SERVER_IMAGE` 设为已加载镜像的 `sha256:...` ID。统一脚本部署准备好的制品，GitHub CI 中的镜像构建仅做验证。
+
+如需让预检和部署始终使用同一个提交，或部署其他已准备的提交，请传 `-Release`。
 
 ```powershell
 $release = '填入已经准备好的 40 位小写提交号'
