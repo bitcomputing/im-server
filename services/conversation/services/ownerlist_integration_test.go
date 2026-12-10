@@ -214,3 +214,74 @@ func TestOwnerListRequiresNegotiationReadAndMigration(t *testing.T) {
 	set("UPDATE mindlink_owner_barriers SET read_enabled=FALSE")
 	check(true, false, false)
 }
+
+func TestOwnerListExcludesEmptyOwnerDM(t *testing.T) {
+	db, ctx, _ := nativeReadFixture(t)
+	var converID string
+	if err := db.QueryRow("SELECT conver_id FROM p_hismsgs WHERE app_key='list-app' AND msg_id='list-msg-0'").Scan(&converID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("DELETE FROM p_hismsgs"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO conversations(app_key,user_id,target_id,channel_type,sub_channel,sort_time,sync_time) VALUES('list-app','42',?,1,'',100,100)", listAvatar); err != nil {
+		t.Fatal(err)
+	}
+	id := strings.Repeat("e", 64)
+	if _, err := db.Exec("INSERT INTO mindlink_conversations(environment,tenant_id,appkey,owner_id,conversation_id,kind,channel_type,native_target_id,owner_im_id,policy_version,state,members_json) VALUES('dev','list-tenant','list-app','42',?,'owner_avatar_dm',1,?,'42',1,'active',?)", id, listAvatar, []byte(`[{"avatar_id":"list-avatar","principal_id":"ma111111111111111111111111111111"}]`)); err != nil {
+		t.Fatal(err)
+	}
+	rows, ready, err := ownerListRows(ctx, "", "owner_avatar_dm")
+	if err != nil || !ready || len(rows) != 0 {
+		t.Fatalf("home rows=%v, ready=%t, error=%v", rows, ready, err)
+	}
+	rows, ready, err = ownerListRows(ctx, listAvatar, "owner_avatar_dm")
+	if err != nil || !ready || len(rows) != 1 || rows[0].GetBusiness().GetBusinessId() != id {
+		t.Fatalf("explicit lookup rows=%v, ready=%t, error=%v", rows, ready, err)
+	}
+	if _, err := db.Exec("UPDATE conversations SET latest_msg_id='sent' WHERE app_key='list-app' AND user_id='42' AND target_id=?", listAvatar); err != nil {
+		t.Fatal(err)
+	}
+	rows, ready, err = ownerListRows(ctx, "", "owner_avatar_dm")
+	if err != nil || !ready || len(rows) != 1 {
+		t.Fatalf("home lost a previously used chat with no visible preview: rows=%v, ready=%t, error=%v", rows, ready, err)
+	}
+	msg := &pbobjs.DownMsg{MsgId: "sent", SenderId: "42", TargetId: listAvatar, ChannelType: pbobjs.ChannelType_Private, MsgSeqNo: 1, MsgTime: 110}
+	body, err := proto.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO p_hismsgs(app_key,conver_id,sub_channel,sender_id,receiver_id,channel_type,msg_id,msg_body,send_time,msg_seq_no) VALUES('list-app',?,'','42',?,1,'sent',?,110,1)", converID, listAvatar, body); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE conversations SET is_deleted=1 WHERE app_key='list-app' AND user_id='42' AND target_id=?", listAvatar); err != nil {
+		t.Fatal(err)
+	}
+	rows, ready, err = ownerListRows(ctx, "", "owner_avatar_dm")
+	if err != nil || !ready || len(rows) != 0 {
+		t.Fatalf("home restored a hidden chat from history: rows=%v, ready=%t, error=%v", rows, ready, err)
+	}
+	code, hidden := QryConverV2(ctx, "42", &pbobjs.QryConverReq{OwnerBusinessList: true, TargetId: listAvatar, ChannelType: pbobjs.ChannelType_Private})
+	if code != 0 || hidden.GetBusiness().GetBusinessId() != id || len(hidden.GetBusiness().GetAvatarIds()) != 1 || hidden.GetMsg() != nil {
+		t.Fatalf("hidden DM lookup should expose the mapping without a preview: code=%v, row=%v", code, hidden)
+	}
+	if _, err := db.Exec("DELETE FROM conversations WHERE app_key='list-app' AND user_id='42' AND target_id=?", listAvatar); err != nil {
+		t.Fatal(err)
+	}
+	rows, ready, err = ownerListRows(ctx, "", "owner_avatar_dm")
+	if err != nil || !ready || len(rows) != 1 || rows[0].Msg.GetMsgId() != "sent" || rows[0].SortTime != 110 {
+		t.Fatalf("home lost durable history before its inbox row was written: rows=%v, ready=%t, error=%v", rows, ready, err)
+	}
+	if code := delOwnerMindlinkConversation(ctx, "list-app", "42", &pbobjs.Conversation{TargetId: listAvatar, ChannelType: pbobjs.ChannelType_Private}); code != 0 {
+		t.Fatal("could not remove a history-only DM", code)
+	}
+	if _, err := db.Exec("UPDATE mindlink_owner_barriers SET write_enabled=TRUE"); err != nil {
+		t.Fatal(err)
+	}
+	saveOwnerMindlinkConversation(ctx, "list-app", "42", msg)
+	rows, ready, err = ownerListRows(ctx, "", "owner_avatar_dm")
+	if err != nil || !ready || len(rows) != 0 {
+		t.Fatalf("delayed inbox write restored a removed chat: rows=%v, ready=%t, error=%v", rows, ready, err)
+	}
+
+}
