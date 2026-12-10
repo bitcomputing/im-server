@@ -10,7 +10,10 @@ if [[ -L $site || ( -e $site && "$(head -n1 "$site")" != "$(head -n1 nginx-im.co
     exit 1
 fi
 
-docker compose --env-file .env -p im-server-pre -f compose.yml -f compose.mindlink.yml up -d --wait --wait-timeout 120 im-server
+env_file=../../pre-release.env
+if [[ ! -f $env_file ]]; then env_file=.env; fi
+
+docker compose --env-file "$env_file" -p im-server-pre -f compose.yml -f compose.mindlink.yml up -d --wait --wait-timeout 120 im-server
 health() {
     [[ "$(curl --noproxy '*' -sS --max-time 4 -o /dev/null -w '%{http_code}' "$@")" == 200 ]]
 }
