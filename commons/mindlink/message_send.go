@@ -31,6 +31,7 @@ type MessageSendRequest struct {
 	PolicyVersion          int64          `json:"policy_version"`
 	MessageType            string         `json:"message_type"`
 	Text                   string         `json:"text"`
+	Extra                  string         `json:"extra,omitempty"`
 	Mentions               []string       `json:"mentions"`
 	ReplyTo                *string        `json:"reply_to"`
 	AssetIDs               []string       `json:"asset_ids"`
@@ -64,6 +65,12 @@ func (v *Verifier) ParseMessageSend(auth *Authorization) (*MessageSendRequest, e
 	if _, ok := fields["direct_dm"]; ok {
 		fieldCount++
 		if c.ActorKind != "avatar" || len(body.DirectDM) != 2 || body.DirectDM[0] == body.DirectDM[1] || len(body.Mentions) != 0 {
+			return nil, ErrInvalidRequest
+		}
+	}
+	if _, ok := fields["extra"]; ok {
+		fieldCount++
+		if len(body.Extra) == 0 || len(body.Extra) > 4096 || !json.Valid([]byte(body.Extra)) {
 			return nil, ErrInvalidRequest
 		}
 	}
@@ -118,6 +125,9 @@ func MessageSendDigest(c Claims, body *MessageSendRequest) (string, error) {
 	}
 	if len(body.DirectDM) != 0 {
 		values = append(values, body.DirectDM)
+	}
+	if body.Extra != "" {
+		values = append(values, body.Extra)
 	}
 	raw, err := json.Marshal(values)
 	if err != nil {

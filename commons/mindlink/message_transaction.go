@@ -82,9 +82,10 @@ func (v *Verifier) SendMessage(ctx context.Context, db *sql.DB, auth *Authorizat
 		}
 		content, err := json.Marshal(struct {
 			Content string         `json:"content"`
+			Extra   string         `json:"extra,omitempty"`
 			Assets  []MessageAsset `json:"assets,omitempty"`
 			ReplyTo *string        `json:"reply_to,omitempty"`
-		}{b.Text, b.Assets, b.ReplyTo})
+		}{b.Text, b.Extra, b.Assets, b.ReplyTo})
 		if err != nil {
 			return nil, err
 		}
