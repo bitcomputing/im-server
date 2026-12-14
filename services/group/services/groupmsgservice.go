@@ -167,8 +167,14 @@ func SendGroupMsg(ctx context.Context, upMsg *pbobjs.UpMsg) (errs.IMErrorCode, s
 		ToUserIds:         upMsg.ToUserIds,
 		ConverTags:        msgConverCache.ToConverTags(),
 	}
+	var mindlinkBiz *pbobjs.ConversationBusiness
 	if isMindlink && access != nil {
-		downMsg4Sendbox.ConversationBusiness = &pbobjs.ConversationBusiness{Type: access.Kind, BusinessId: access.BusinessID}
+		mindlinkBiz = &pbobjs.ConversationBusiness{
+			Type:       access.Kind,
+			BusinessId: access.BusinessID,
+			ReadOnly:   !access.WriteEnabled || access.State != "active" || access.Kind == "avatar_pair_group",
+		}
+		downMsg4Sendbox.ConversationBusiness = mindlinkBiz
 	}
 	commonservices.Save2Sendbox(ctx, downMsg4Sendbox)
 	msglogs.LogMsg(ctx, downMsg4Sendbox)
@@ -201,8 +207,9 @@ func SendGroupMsg(ctx context.Context, upMsg *pbobjs.UpMsg) (errs.IMErrorCode, s
 		DestroyTime:       destroyTime,
 		LifeTimeAfterRead: upMsg.LifeTimeAfterRead,
 		SubChannel:        upMsg.SubChannel,
-		ToUserIds:         upMsg.ToUserIds,
-		ConverTags:        msgConverCache.ToConverTags(),
+		ToUserIds:            upMsg.ToUserIds,
+		ConverTags:           msgConverCache.ToConverTags(),
+		ConversationBusiness: mindlinkBiz,
 	}
 
 	commonservices.SubGroupMsg(ctx, msgId, downMsg4Sendbox)
