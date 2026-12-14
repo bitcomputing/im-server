@@ -215,32 +215,39 @@ def pre_health(url, *extra_args):
     return result.returncode == 0 and result.stdout == "200"
 
 
+def check_pre_nginx_route():
+    for _ in range(10):
+        if pre_health("http://127.0.0.1/health", "-H", "Host: wsim-pre.43chat.cn"):
+            return
+        time.sleep(1)
+    raise RuntimeError("PRE Nginx origin route did not return HTTP 200")
+
+
 def apply_pre_nginx(candidate, previous):
     if not pre_health("http://127.0.0.1:19103/health"):
         raise RuntimeError("PRE IM origin did not return HTTP 200")
+    if candidate == previous:
+        check_pre_nginx_route()
+        print("PRE Nginx route is healthy with the existing configuration.", flush=True)
+        return
+
     with tempfile.TemporaryDirectory(prefix=".43chat-im-pre.", dir=PRE_NGINX_SITE.parent) as tmp:
         directory = Path(tmp)
         backup = directory / "previous"
-        changed = candidate != previous
         success = False
         installed = False
         try:
-            if changed:
-                if previous is not None:
-                    shutil.copy2(PRE_NGINX_SITE, backup)
-                replacement = directory / "new"
-                replacement.write_bytes(candidate)
-                replacement.chmod(0o644)
-                installed = True
-                os.replace(replacement, PRE_NGINX_SITE)
+            if previous is not None:
+                shutil.copy2(PRE_NGINX_SITE, backup)
+            replacement = directory / "new"
+            replacement.write_bytes(candidate)
+            replacement.chmod(0o644)
+            installed = True
+            os.replace(replacement, PRE_NGINX_SITE)
             nginx_test()
             subprocess.run(["systemctl", "reload", "nginx"], check=True)
-            for _ in range(10):
-                if pre_health("http://127.0.0.1/health", "-H", "Host: wsim-pre.43chat.cn"):
-                    success = True
-                    return
-                time.sleep(1)
-            raise RuntimeError("PRE Nginx origin route did not return HTTP 200")
+            check_pre_nginx_route()
+            success = True
         finally:
             if installed and not success:
                 if previous is None:
@@ -312,7 +319,9 @@ def redeploy(root, check_only, environment="sta", release_name=None):
                 check_sta_target_config(root, stack / "db.py")
         else:
             nginx_config = pre_nginx_config(stack / "nginx-im.conf")
-            nginx_test()
+            candidate, previous = nginx_config
+            if candidate != previous:
+                nginx_test()
         print(f"{environment.upper()} checks passed for {release.name}, image {image}", flush=True)
         if check_only:
             return
