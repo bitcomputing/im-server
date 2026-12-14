@@ -179,16 +179,23 @@ class RedeployTests(unittest.TestCase):
         labels["com.docker.compose.project.environment_file"] = str(env_path)
         labels["com.docker.compose.project.config_files"] = ",".join(map(str, files))
         self.outputs(self.image, environment="pre")
-        self.run.return_value.returncode = 0
-        self.run.return_value.stderr = ""
+        self.run.return_value.returncode = 1
+        self.run.return_value.stderr = 'host not found in upstream "search.example.test"'
         with (
             patch.object(redeploy, "PRE_LOCK", self.root / "deployment.lock", create=True),
             patch.object(redeploy, "PRE_NGINX_SITE", site, create=True),
         ):
             redeploy.redeploy(self.root, check_only=True, environment="pre")
-        self.assertIn(str(env_path), self.output.call_args.args[0])
+            self.assertIn(str(env_path), self.output.call_args.args[0])
+            self.run.assert_not_called()
+
+            (stack / "nginx-im.conf").write_bytes(marker + b"# changed site\n")
+            self.outputs(self.image, environment="pre")
+            with self.assertRaisesRegex(RuntimeError, "host not found in upstream"):
+                redeploy.redeploy(self.root, check_only=False, environment="pre")
         self.run.assert_called_once()
         self.assertEqual(self.run.call_args.args[0], ["nginx", "-t"])
+        self.assertEqual(site.read_bytes(), marker)
 
     def test_pre_switches_to_selected_image_and_checks_nginx_after_container(self):
         environment = "pre"
@@ -213,19 +220,22 @@ class RedeployTests(unittest.TestCase):
         image = "sha256:" + "d" * 64
         self.outputs(image, self.replacement(envfiles[1].parent, image),
                      environment=environment, image_inspect=image + " linux/amd64")
-        self.run.return_value.returncode = 0
-        self.run.return_value.stderr = ""
-        self.run.return_value.stdout = "200"
+        def run(args, **kwargs):
+            if args == ["nginx", "-t"]:
+                return subprocess.CompletedProcess(args, 1, "", 'host not found in upstream "search.example.test"')
+            return subprocess.CompletedProcess(args, 0, "200", "")
+
+        self.run.side_effect = run
         with patch.object(redeploy, "PRE_LOCK", self.root / "deployment.lock"), \
              patch.object(redeploy, "PRE_NGINX_SITE", site):
             redeploy.redeploy(self.root, check_only=False, environment=environment,
                               release_name=envfiles[1].parent.name)
         operations = [call.args[0] for call in self.run.call_args_list]
-        self.assertEqual(operations[0], ["nginx", "-t"])
-        self.assertIn(str(envfiles[1]), operations[1])
-        self.assertIn("--force-recreate", operations[1])
-        self.assertEqual(operations[4], ["systemctl", "reload", "nginx"])
-        self.assertIn("Host: wsim-pre.43chat.cn", operations[5])
+        self.assertEqual(len(operations), 3)
+        self.assertIn(str(envfiles[1]), operations[0])
+        self.assertIn("--force-recreate", operations[0])
+        self.assertIn("http://127.0.0.1:19103/health", operations[1])
+        self.assertIn("Host: wsim-pre.43chat.cn", operations[2])
 
     def test_failed_pre_nginx_route_restores_previous_site(self):
         site = self.root / "pre.conf"
