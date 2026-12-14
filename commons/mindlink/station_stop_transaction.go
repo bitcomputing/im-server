@@ -83,7 +83,7 @@ func (v *Verifier) StationStopped(ctx context.Context, db *sql.DB, a *Authorizat
 		content, err := json.Marshal(struct {
 			Content string `json:"content"`
 			Extra   string `json:"extra,omitempty"`
-		}{b.Text, `{"mindlink":{"v":1,"type":"sys","sys":"station_stopped"}}`})
+		}{b.Text, b.Extra})
 		if err != nil {
 			return nil, err
 		}
