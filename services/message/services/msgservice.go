@@ -140,8 +140,17 @@ func SendPrivateMsg(ctx context.Context, senderId, receiverId string, upMsg *pbo
 		SubChannel:        upMsg.SubChannel,
 		ConverTags:        msgConverCache.ToConverTags(),
 	}
+	var mindlinkBiz *pbobjs.ConversationBusiness
 	if isMindlink && access != nil {
-		downMsg4Sendbox.ConversationBusiness = &pbobjs.ConversationBusiness{Type: access.Kind, BusinessId: access.BusinessID}
+		mindlinkBiz = &pbobjs.ConversationBusiness{
+			Type:       access.Kind,
+			BusinessId: access.BusinessID,
+			ReadOnly:   !access.WriteEnabled || access.State != "active",
+		}
+		if access.AvatarID != "" {
+			mindlinkBiz.AvatarIds = []string{access.AvatarID}
+		}
+		downMsg4Sendbox.ConversationBusiness = mindlinkBiz
 	}
 	commonservices.Save2Sendbox(ctx, downMsg4Sendbox)
 	msglogs.LogMsg(ctx, downMsg4Sendbox)
@@ -175,8 +184,9 @@ func SendPrivateMsg(ctx context.Context, senderId, receiverId string, upMsg *pbo
 		SubChannel:        upMsg.SubChannel,
 		ConverTags:        msgConverCache.ToConverTags(),
 
-		ReceiverInfo:     commonservices.GetTargetDisplayUserInfo(ctx, receiverId),
-		SenderFriendInfo: bases.GetSenderFriendInfoFromCtx(ctx),
+		ReceiverInfo:         commonservices.GetTargetDisplayUserInfo(ctx, receiverId),
+		SenderFriendInfo:     bases.GetSenderFriendInfoFromCtx(ctx),
+		ConversationBusiness: mindlinkBiz,
 	}
 
 	//check merged msg

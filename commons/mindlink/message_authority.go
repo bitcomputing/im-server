@@ -16,6 +16,7 @@ type messageAuthority struct {
 	recipients []string
 	mentions   []*pbobjs.UserInfo
 	kind       string
+	business   *pbobjs.ConversationBusiness
 }
 
 func authorizeMessage(ctx context.Context, tx *sql.Tx, c Claims, b *MessageSendRequest, reading bool) (*messageAuthority, error) {
@@ -48,7 +49,15 @@ func authorizeMessage(ctx context.Context, tx *sql.Tx, c Claims, b *MessageSendR
 		}
 		recipients := []string{p.ownerIM, p.native}
 		sort.Strings(recipients)
-		return &messageAuthority{kind: p.kind, native: native, recipients: recipients}, nil
+		biz := &pbobjs.ConversationBusiness{
+			Type:       p.kind,
+			BusinessId: c.TargetID,
+			ReadOnly:   false,
+		}
+		if c.ActorID != "" {
+			biz.AvatarIds = []string{c.ActorID}
+		}
+		return &messageAuthority{kind: p.kind, native: native, recipients: recipients, business: biz}, nil
 	}
 	p, err := lockPolicyConversation(ctx, tx, c)
 	if err != nil {
@@ -71,7 +80,19 @@ func authorizeMessage(ctx context.Context, tx *sql.Tx, c Claims, b *MessageSendR
 	if json.Unmarshal(raw, &members) != nil || members == nil || len(members) > 1000 {
 		return nil, ErrNotReady
 	}
-	a := &messageAuthority{kind: p.kind, recipients: []string{p.ownerIM}}
+	biz := &pbobjs.ConversationBusiness{
+		Type:       p.kind,
+		BusinessId: c.TargetID,
+		ReadOnly:   p.kind == "avatar_pair_group",
+	}
+	if p.kind != "mindlink_group" {
+		for _, m := range members {
+			if m.AvatarID != "" {
+				biz.AvatarIds = append(biz.AvatarIds, m.AvatarID)
+			}
+		}
+	}
+	a := &messageAuthority{kind: p.kind, recipients: []string{p.ownerIM}, business: biz}
 	byAvatar := make(map[string]string, len(members))
 	byPrincipal := make(map[string]bool, len(members))
 	for i, m := range members {

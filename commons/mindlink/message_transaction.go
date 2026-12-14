@@ -89,7 +89,7 @@ func (v *Verifier) SendMessage(ctx context.Context, db *sql.DB, auth *Authorizat
 		if err != nil {
 			return nil, err
 		}
-		down := &pbobjs.DownMsg{SenderId: native.SenderPrincipalID, TargetId: native.TargetPrincipalID, ChannelType: pbobjs.ChannelType(native.ChannelType), MsgType: b.MessageType, MsgId: tools.GenerateMsgId(next.SendTime, native.ChannelType, native.ConversationID), MsgSeqNo: next.Seq, MsgTime: next.SendTime, MsgContent: content, Flags: 10, MemberCount: int32(len(authority.recipients))}
+		down := &pbobjs.DownMsg{SenderId: native.SenderPrincipalID, TargetId: native.TargetPrincipalID, ChannelType: pbobjs.ChannelType(native.ChannelType), MsgType: b.MessageType, MsgId: tools.GenerateMsgId(next.SendTime, native.ChannelType, native.ConversationID), MsgSeqNo: next.Seq, MsgTime: next.SendTime, MsgContent: content, Flags: 10, MemberCount: int32(len(authority.recipients)), ConversationBusiness: authority.business}
 		if native.ChannelType == 1 {
 			down.TargetId = native.SenderPrincipalID
 			down.MemberCount = 0

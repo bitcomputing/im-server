@@ -86,7 +86,7 @@ func (v *Verifier) StationStopped(ctx context.Context, db *sql.DB, a *Authorizat
 		if err != nil {
 			return nil, err
 		}
-		down := &pbobjs.DownMsg{SenderId: n.SenderPrincipalID, TargetId: n.TargetPrincipalID, ChannelType: pbobjs.ChannelType_Group, MsgType: "jg:text", MsgId: tools.GenerateMsgId(next.SendTime, 2, n.ConversationID), MsgSeqNo: next.Seq, MsgTime: next.SendTime, MsgContent: content, Flags: 10, MemberCount: int32(len(authority.recipients))}
+		down := &pbobjs.DownMsg{SenderId: n.SenderPrincipalID, TargetId: n.TargetPrincipalID, ChannelType: pbobjs.ChannelType_Group, MsgType: "jg:text", MsgId: tools.GenerateMsgId(next.SendTime, 2, n.ConversationID), MsgSeqNo: next.Seq, MsgTime: next.SendTime, MsgContent: content, Flags: 10, MemberCount: int32(len(authority.recipients)), ConversationBusiness: authority.business}
 		payload, err := proto.Marshal(down)
 		if err != nil {
 			return nil, err
