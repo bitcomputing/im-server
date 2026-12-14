@@ -28,6 +28,7 @@ type StationStopRequest struct {
 	Epoch          int64  `json:"epoch"`
 	Reason         string `json:"reason"`
 	Text           string `json:"text"`
+	Extra          string `json:"extra,omitempty"`
 }
 
 var stationStopFields = strings.Fields("version operation_id request_id request_digest conversation_id policy_version event_id access_id instance_id epoch reason text")
@@ -47,6 +48,20 @@ func (v *Verifier) ParseStationStopped(a *Authorization) (*StationStopRequest, e
 	var b StationStopRequest
 	if err := DecodeStrictObject(a.body, &b, stationStopFields); err != nil {
 		return nil, err
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(a.body, &fields) != nil {
+		return nil, ErrInvalidRequest
+	}
+	fieldCount := len(stationStopFields)
+	if _, ok := fields["extra"]; ok {
+		fieldCount++
+		if len(b.Extra) == 0 || len(b.Extra) > 4096 || !json.Valid([]byte(b.Extra)) {
+			return nil, ErrInvalidRequest
+		}
+	}
+	if len(fields) != fieldCount {
+		return nil, ErrInvalidRequest
 	}
 	if b.Version != StationStopVersion || !isLowerHex(b.OperationID, 64) || b.RequestID != b.OperationID || !isLowerHex(b.RequestDigest, 64) || !isLowerHex(b.EventID, 64) || !isLowerHex(b.ConversationID, 64) || b.PolicyVersion <= 0 || b.Epoch <= 0 || len(b.Text) == 0 || len(b.Text) > 65536 {
 		return nil, ErrInvalidRequest
@@ -76,7 +91,11 @@ func StationStopDigest(c Claims, b *StationStopRequest) (string, error) {
 	if b == nil {
 		return "", ErrInvalidRequest
 	}
-	raw, err := json.Marshal([]any{b.Version, OperationStationStopped, c.Environment, c.TenantID, c.AppKey, c.OwnerID, c.ActorID, b.ConversationID, b.PolicyVersion, b.EventID, b.AccessID, b.InstanceID, b.Epoch, b.Reason, b.Text})
+	values := []any{b.Version, OperationStationStopped, c.Environment, c.TenantID, c.AppKey, c.OwnerID, c.ActorID, b.ConversationID, b.PolicyVersion, b.EventID, b.AccessID, b.InstanceID, b.Epoch, b.Reason, b.Text}
+	if b.Extra != "" {
+		values = append(values, b.Extra)
+	}
+	raw, err := json.Marshal(values)
 	if err != nil {
 		return "", ErrInvalidRequest
 	}
