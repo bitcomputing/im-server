@@ -8,6 +8,7 @@ import (
 	"im-server/services/apigateway/models"
 	"im-server/services/apigateway/services"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
@@ -159,5 +160,53 @@ func PushWithTags(ctx *gin.Context) {
 
 	tools.SuccessHttpResp(ctx, map[string]string{
 		"push_id": "todo",
+	})
+}
+
+const maxPushToUsersTargets = 500
+
+func PushToUsers(ctx *gin.Context) {
+	var req models.PushUserReq
+	if err := ctx.ShouldBindJSON(&req); err != nil || req.PushData == nil || strings.TrimSpace(req.PushData.PushText) == "" {
+		tools.ErrorHttpResp(ctx, errs.IMErrorCode_API_REQ_BODY_ILLEGAL)
+		return
+	}
+	targetIds := purgeTargetIds(req.TargetIds)
+	if len(targetIds) == 0 || len(targetIds) > maxPushToUsersTargets {
+		tools.ErrorHttpResp(ctx, errs.IMErrorCode_API_REQ_BODY_ILLEGAL)
+		return
+	}
+	channelType := pbobjs.ChannelType(req.ChannelType)
+	if channelType == pbobjs.ChannelType_Unknown {
+		channelType = pbobjs.ChannelType_System
+	}
+	senderId := strings.TrimSpace(req.SenderId)
+	if senderId == "" {
+		senderId = "sys_moment_100005"
+	}
+	pushData := handlePushData(req.PushData)
+	users := make([]string, 0, len(targetIds)+1)
+	users = append(users, senderId)
+	users = append(users, targetIds...)
+	if !nativeHTTPAllowed(ctx, users, nil, pushData) {
+		return
+	}
+	rpcCtx := services.ToRpcCtx(ctx, senderId)
+	nowMs := time.Now().UnixMilli()
+	for _, targetId := range targetIds {
+		msgId := tools.GenerateMsgId(nowMs, int32(channelType), targetId)
+		downMsg := &pbobjs.DownMsg{
+			SenderId:    senderId,
+			TargetId:    senderId,
+			ChannelType: channelType,
+			MsgId:       msgId,
+			MsgTime:     nowMs,
+			PushData:    pushData,
+		}
+		rpcMsg := bases.CreateServerPubWraper(rpcCtx, senderId, targetId, "user_push", downMsg)
+		bases.UnicastRouteWithNoSender(rpcMsg)
+	}
+	tools.SuccessHttpResp(ctx, map[string]int{
+		"target_count": len(targetIds),
 	})
 }

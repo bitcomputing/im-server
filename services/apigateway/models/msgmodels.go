@@ -29,6 +29,13 @@ type PushData struct {
 	PushLevel int    `json:"push_level"`
 }
 
+type PushUserReq struct {
+	SenderId    string    `json:"sender_id"`
+	TargetIds   []string  `json:"target_ids"`
+	ChannelType int32     `json:"channel_type"`
+	PushData    *PushData `json:"push_data"`
+}
+
 type MentionInfo struct {
 	MentionType   string      `json:"mention_type"`
 	TargetUsers   []*UserInfo `json:"target_users"`
