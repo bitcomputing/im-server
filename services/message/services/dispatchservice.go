@@ -216,6 +216,16 @@ func UserPush(ctx context.Context, msg *pbobjs.DownMsg) {
 			SendPush(ctx, bases.GetRequesterIdFromCtx(ctx), targetId, msg)
 		} else {
 			if !userStatus.IsOnline() || userStatus.OpenPushSwitch() {
+				pushLevel := pbobjs.PushLevel_DefaultPuhsLevel
+				if msg.PushData != nil {
+					pushLevel = msg.PushData.PushLevel
+				}
+				if pushLevel != pbobjs.PushLevel_IgnoreUndisturb {
+					userSettings := commonservices.GetTargetUserSettings(ctx, targetId)
+					if userSettings != nil && userSettings.UndisturbObj != nil && userSettings.UndisturbObj.CheckUndisturb(ctx, targetId) {
+						return
+					}
+				}
 				SendPush(ctx, bases.GetRequesterIdFromCtx(ctx), targetId, msg)
 			}
 		}

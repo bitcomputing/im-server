@@ -107,6 +107,7 @@ func Route(eng *gin.Engine, prefix string, policy http.Handler) {
 	group.POST("/usertags/clear", apis.ClearUserTags)
 
 	group.POST("/push", apis.PushWithTags)
+	group.POST("/push/user", apis.PushToUsers)
 
 	group.POST("/friends/add", apis.AddFriends)
 	group.POST("/friends/del", apis.DelFriends)

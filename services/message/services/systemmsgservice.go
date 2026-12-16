@@ -69,6 +69,7 @@ func SendSystemMsg(ctx context.Context, senderId, receiverId string, upMsg *pbob
 		MsgTime:        sendTime,
 		Flags:          upMsg.Flags,
 		ClientUid:      upMsg.ClientUid,
+		PushData:       upMsg.PushData,
 		MentionInfo:    upMsg.MentionInfo,
 		ReferMsg:       commonservices.FillReferMsg(ctx, upMsg),
 		TargetUserInfo: commonservices.GetSenderUserInfo(ctx),
