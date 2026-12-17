@@ -528,6 +528,11 @@ func QryHisMsgs(ctx context.Context, appkey, targetId, subChannel string, channe
 					downMsg.MsgId = dbMsg.MsgId
 				}
 				downMsg.GroupInfo = nil
+				if downMsg.TargetUserInfo == nil && downMsg.SenderId != "" {
+					if u := commonservices.GetTargetDisplayUserInfo(ctx, downMsg.SenderId); u != nil && u.Nickname != "" {
+						downMsg.TargetUserInfo = u
+					}
+				}
 				if userId == dbMsg.SenderId {
 					downMsg.IsSend = true
 				}
