@@ -90,6 +90,10 @@ func (v *Verifier) SendMessage(ctx context.Context, db *sql.DB, auth *Authorizat
 			return nil, err
 		}
 		down := &pbobjs.DownMsg{SenderId: native.SenderPrincipalID, TargetId: native.TargetPrincipalID, ChannelType: pbobjs.ChannelType(native.ChannelType), MsgType: b.MessageType, MsgId: tools.GenerateMsgId(next.SendTime, native.ChannelType, native.ConversationID), MsgSeqNo: next.Seq, MsgTime: next.SendTime, MsgContent: content, Flags: 10, MemberCount: int32(len(authority.recipients)), ConversationBusiness: authority.business}
+		var senderNickname string
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(nickname,'') FROM users WHERE app_key=? AND user_id=?`, c.AppKey, native.SenderPrincipalID).Scan(&senderNickname); err == nil && senderNickname != "" {
+			down.TargetUserInfo = &pbobjs.UserInfo{UserId: native.SenderPrincipalID, Nickname: senderNickname}
+		}
 		if native.ChannelType == 1 {
 			down.TargetId = native.SenderPrincipalID
 			down.MemberCount = 0

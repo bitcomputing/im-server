@@ -38,13 +38,23 @@ func ownerListRows(ctx context.Context, target string, kinds ...string) ([]*pbob
 		if err := tx.Raw("SELECT EXISTS(SELECT 1"+scope+allowed+")", app, owner).Scan(&ready).Error; err != nil || !ready {
 			return err
 		}
-		var retiredIDs []string
-		if err := tx.Raw("SELECT DISTINCT p.native_principal_id"+scope+" JOIN mindlink_principals p ON p.environment=m.environment AND p.tenant_id=m.tenant_id AND p.appkey=m.appkey AND p.owner_id=m.owner_id"+allowed+" AND p.state='disabled'", app, owner).Scan(&retiredIDs).Error; err != nil {
+		var principalRows []struct {
+			PrincipalID string `gorm:"column:native_principal_id"`
+			State       string `gorm:"column:state"`
+			Nickname    string `gorm:"column:nickname"`
+		}
+		if err := tx.Raw("SELECT DISTINCT p.native_principal_id, p.state, COALESCE(u.nickname, '') AS nickname"+scope+" JOIN mindlink_principals p ON p.environment=m.environment AND p.tenant_id=m.tenant_id AND p.appkey=m.appkey AND p.owner_id=m.owner_id LEFT JOIN users u ON u.app_key=p.native_appkey AND BINARY u.user_id=BINARY p.native_principal_id"+allowed, app, owner).Scan(&principalRows).Error; err != nil {
 			return err
 		}
-		retired := make(map[string]bool, len(retiredIDs))
-		for _, id := range retiredIDs {
-			retired[id] = true
+		retired := make(map[string]bool, len(principalRows))
+		principalNames := make(map[string]string, len(principalRows))
+		for _, pr := range principalRows {
+			if pr.State == "disabled" {
+				retired[pr.PrincipalID] = true
+			}
+			if pr.Nickname != "" {
+				principalNames[pr.PrincipalID] = pr.Nickname
+			}
 		}
 		filter := ""
 		args := []any{app, owner}
@@ -99,6 +109,14 @@ AND (m.kind='owner_avatar_dm' OR (c.id IS NOT NULL AND EXISTS (SELECT 1 FROM gro
 				if b.Type == "owner_avatar_dm" {
 					seenDM[r.TargetId] = true
 					dmHasMessage[r.TargetId] = hasMessage
+					if nick := principalNames[r.TargetId]; nick != "" {
+						r.TargetUserInfo = &pbobjs.UserInfo{UserId: r.TargetId, Nickname: nick}
+					}
+				} else if b.Type == "avatar_pair_group" {
+					n0, n1 := principalNames[roster[0].PrincipalID], principalNames[roster[1].PrincipalID]
+					if n0 != "" && n1 != "" {
+						r.GroupInfo = &pbobjs.GroupInfo{GroupId: r.TargetId, GroupName: n0 + " ↔ " + n1}
+					}
 				}
 			}
 			r.UnreadCount = max(0, r.LatestUnreadIndex-r.LatestReadIndex)
@@ -146,6 +164,9 @@ AND EXISTS(SELECT 1 FROM mindlink_conversations m WHERE m.environment=p.environm
 					AvatarIds: []string{avatarID},
 					ReadOnly:  !writeEnabled || state != "active",
 				}
+				if nick := principalNames[r.TargetId]; nick != "" {
+					r.TargetUserInfo = &pbobjs.UserInfo{UserId: r.TargetId, Nickname: nick}
+				}
 				r.UnreadCount = max(0, r.LatestUnreadIndex-r.LatestReadIndex)
 				result = append(result, r)
 			}
@@ -180,6 +201,11 @@ AND EXISTS(SELECT 1 FROM mindlink_conversations m WHERE m.environment=p.environm
 			}
 			msg.IsSend = msg.SenderId == owner
 			msg.TargetId = r.TargetId
+			if msg.TargetUserInfo == nil {
+				if nick := principalNames[msg.SenderId]; nick != "" {
+					msg.TargetUserInfo = &pbobjs.UserInfo{UserId: msg.SenderId, Nickname: nick}
+				}
+			}
 			r.Msg = msg
 			if r.Business.Type == "owner_avatar_dm" && !dmHasMessage[r.TargetId] {
 				// Native sends can commit history before the async inbox write.
