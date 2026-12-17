@@ -43,7 +43,7 @@ func ownerListRows(ctx context.Context, target string, kinds ...string) ([]*pbob
 			State       string `gorm:"column:state"`
 			Nickname    string `gorm:"column:nickname"`
 		}
-		if err := tx.Raw("SELECT DISTINCT p.native_principal_id, p.state, COALESCE(u.nickname, '') AS nickname"+scope+" JOIN mindlink_principals p ON p.environment=m.environment AND p.tenant_id=m.tenant_id AND p.appkey=m.appkey AND p.owner_id=m.owner_id LEFT JOIN users u ON u.app_key=p.native_appkey AND BINARY u.user_id=BINARY p.native_principal_id"+allowed, app, owner).Scan(&principalRows).Error; err != nil {
+		if err := tx.Raw("SELECT DISTINCT p.native_principal_id, p.state, COALESCE(u.nickname, '') AS nickname"+scope+" JOIN mindlink_principals p ON p.environment=m.environment AND p.tenant_id=m.tenant_id AND p.appkey=m.appkey AND p.owner_id=m.owner_id LEFT JOIN users u ON u.app_key=p.native_appkey AND u.user_id=p.native_principal_id"+allowed, app, owner).Scan(&principalRows).Error; err != nil {
 			return err
 		}
 		retired := make(map[string]bool, len(principalRows))
