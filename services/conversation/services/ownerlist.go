@@ -201,10 +201,8 @@ AND EXISTS(SELECT 1 FROM mindlink_conversations m WHERE m.environment=p.environm
 			}
 			msg.IsSend = msg.SenderId == owner
 			msg.TargetId = r.TargetId
-			if msg.TargetUserInfo == nil {
-				if nick := principalNames[msg.SenderId]; nick != "" {
-					msg.TargetUserInfo = &pbobjs.UserInfo{UserId: msg.SenderId, Nickname: nick}
-				}
+			if nick := principalNames[msg.SenderId]; nick != "" {
+				msg.TargetUserInfo = &pbobjs.UserInfo{UserId: msg.SenderId, Nickname: nick}
 			}
 			r.Msg = msg
 			if r.Business.Type == "owner_avatar_dm" && !dmHasMessage[r.TargetId] {
