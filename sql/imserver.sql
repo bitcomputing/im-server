@@ -1010,7 +1010,7 @@ CREATE TABLE IF NOT EXISTS `message_sequence` (
   PRIMARY KEY (`app_key`,`conver_id`,`channel_type`,`sub_channel`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
-INSERT IGNORE INTO `globalconfs` (`conf_key`,`conf_value`)VALUES('jimdb_version','20261125');
+INSERT IGNORE INTO `globalconfs` (`conf_key`,`conf_value`)VALUES('jimdb_version','20261218');
 INSERT IGNORE INTO `accounts`(`account`,`password`)VALUES('admin','7c4a8d09ca3762af61e59520943dc26494f8941b');
 
 -- Mindlink original request binding
@@ -1043,8 +1043,8 @@ CREATE TABLE IF NOT EXISTS `mindlink_owner_barriers` (
   `appkey` VARBINARY(20) NOT NULL,
   `owner_id` VARBINARY(20) NOT NULL,
   `read_enabled` BOOLEAN NOT NULL DEFAULT FALSE,
-  `list_projection_ready` BOOLEAN NOT NULL DEFAULT FALSE,
   `write_enabled` BOOLEAN NOT NULL DEFAULT FALSE,
+  `list_projection_ready` BOOLEAN NOT NULL DEFAULT FALSE,
   PRIMARY KEY (`environment`,`tenant_id`,`appkey`,`owner_id`),
   CONSTRAINT `chk_mindlink_owner_read` CHECK (`read_enabled` IN (0,1)),
   CONSTRAINT `chk_mindlink_owner_write` CHECK (`write_enabled` IN (0,1))
@@ -1063,7 +1063,7 @@ CREATE TABLE IF NOT EXISTS `mindlink_principals` (
   `native_appkey` VARCHAR(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci GENERATED ALWAYS AS (CONVERT(`appkey` USING utf8mb4)) STORED,
   `native_principal_id` VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci GENERATED ALWAYS AS (CONVERT(`principal_id` USING utf8mb4)) STORED,
   PRIMARY KEY (`appkey`,`principal_id`),
-  UNIQUE KEY `uniq_mindlink_avatar` (`environment`,`tenant_id`,`appkey`,`avatar_id`),
+  UNIQUE KEY `uniq_mindlink_avatar` (`environment`,`tenant_id`,`appkey`,`owner_id`,`avatar_id`),
   UNIQUE KEY `uniq_mindlink_native_identity` (`native_appkey`,`native_principal_id`),
   CONSTRAINT `chk_mindlink_principal_generation` CHECK (`avatar_generation` > 0),
   CONSTRAINT `chk_mindlink_principal_policy` CHECK (`policy_version` > 0),
@@ -1127,7 +1127,7 @@ CREATE TABLE IF NOT EXISTS mindlink_principal_lifecycle (
   operation_id VARBINARY(64) NOT NULL DEFAULT '',
   binding_hash VARBINARY(32) NOT NULL DEFAULT '',
   PRIMARY KEY (appkey,principal_id),
-  UNIQUE KEY uniq_mindlink_lifecycle_avatar (environment,tenant_id,appkey,avatar_id),
+  UNIQUE KEY uniq_mindlink_lifecycle_avatar (environment,tenant_id,appkey,owner_id,avatar_id),
   CONSTRAINT chk_mindlink_lifecycle CHECK (
     (state='open' AND avatar_generation=0 AND policy_version=0 AND projection_absent=0 AND OCTET_LENGTH(operation_issuer)>0 AND OCTET_LENGTH(operation_id)=64 AND OCTET_LENGTH(binding_hash)=32) OR
     (state='retired' AND avatar_generation>0 AND policy_version>0 AND projection_absent IN (0,1) AND OCTET_LENGTH(operation_issuer)>0 AND OCTET_LENGTH(operation_id)=64 AND OCTET_LENGTH(binding_hash)=32)

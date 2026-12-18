@@ -77,7 +77,7 @@ class StaDatabaseTests(unittest.TestCase):
 
     def test_package_schema_version(self):
         root = Path(__file__).resolve().parents[2]
-        self.assertEqual(db.schema_version(root), '20261125')
+        self.assertEqual(db.schema_version(root), '20261218')
 
     def test_sta_admin_secret_required(self):
         with self.assertRaisesRegex(ValueError, 'adminSecret'):
