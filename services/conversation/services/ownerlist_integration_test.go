@@ -47,18 +47,9 @@ func TestOwnerListRequiresNegotiationReadAndMigration(t *testing.T) {
 			t.Fatalf("owner row visible=%t wanted=%t", found, visible)
 		}
 	}
-	// Reproduce both an old database and a restart after MySQL committed the ALTER.
-	set("ALTER TABLE mindlink_owner_barriers DROP COLUMN list_projection_ready")
-	for i := 0; i < 2; i++ {
-		set("UPDATE globalconfs SET conf_value='20261122' WHERE conf_key='jimdb_version'")
-		if err := dbcommons.Upgrade(); err != nil {
-			t.Fatal(err)
-		}
-		var version string
-		if err := db.QueryRow("SELECT conf_value FROM globalconfs WHERE conf_key='jimdb_version'").Scan(&version); err != nil || version != "20261125" {
-			t.Fatal("migration version", version, err)
-		}
-		check(true, true, true)
+	// The shared fixture has sequence 1 in SQL and zero in the protobuf.
+	if _, _, err := ownerListRows(ctx, ""); err == nil || err.Error() != "inconsistent native history preview" {
+		t.Fatalf("expected preview mismatch before aligning the fixture: %v", err)
 	}
 	var raw []byte
 	if err := db.QueryRow("SELECT msg_body FROM p_hismsgs WHERE app_key='list-app' AND msg_id='list-msg-0'").Scan(&raw); err != nil {
@@ -75,6 +66,19 @@ func TestOwnerListRequiresNegotiationReadAndMigration(t *testing.T) {
 	}
 	if _, err = db.Exec("UPDATE p_hismsgs SET msg_body=? WHERE app_key='list-app' AND msg_id='list-msg-0'", raw); err != nil {
 		t.Fatal(err)
+	}
+	// Reproduce both an old database and a restart after MySQL committed the ALTER.
+	set("ALTER TABLE mindlink_owner_barriers DROP COLUMN list_projection_ready")
+	for i := 0; i < 2; i++ {
+		set("UPDATE globalconfs SET conf_value='20261122' WHERE conf_key='jimdb_version'")
+		if err := dbcommons.Upgrade(); err != nil {
+			t.Fatal(err)
+		}
+		var version string
+		if err := db.QueryRow("SELECT conf_value FROM globalconfs WHERE conf_key='jimdb_version'").Scan(&version); err != nil || version != "20261218" {
+			t.Fatal("migration version", version, err)
+		}
+		check(true, true, true)
 	}
 	set("UPDATE mindlink_owner_barriers SET list_projection_ready=TRUE")
 	if _, _, err := ownerListRows(ctx, ""); err != nil {
@@ -98,12 +102,12 @@ func TestOwnerListRequiresNegotiationReadAndMigration(t *testing.T) {
 			t.Fatal("wrong paused owner projection", enabled, rows, err)
 		}
 	}
-	set("UPDATE mindlink_principals SET state='disabled' WHERE avatar_id='list-avatar'")
+	set("UPDATE mindlink_principals SET state='disabled' WHERE appkey='list-app' AND owner_id='42' AND avatar_id='list-avatar'")
 	rows, ready, err := ownerListRows(ctx, listAvatar)
 	if err != nil || !ready || len(rows) != 1 || !rows[0].Business.ReadOnly || rows[0].Msg == nil {
 		t.Fatal("retired DM lost retained read-only history", rows, err)
 	}
-	set("UPDATE mindlink_principals SET state='active' WHERE avatar_id='list-avatar'")
+	set("UPDATE mindlink_principals SET state='active' WHERE appkey='list-app' AND owner_id='42' AND avatar_id='list-avatar'")
 	for i, kind := range []string{"mindlink_group", "avatar_pair_group"} {
 		target := []string{"test-home", "test-pair"}[i]
 		biz := strings.Repeat([]string{"a", "c"}[i], 64)
@@ -208,8 +212,12 @@ func TestOwnerListRequiresNegotiationReadAndMigration(t *testing.T) {
 	}
 	set("UPDATE conversations SET is_deleted=1 WHERE app_key='list-app'")
 	check(true, true, false)
-	if code, _ := QryConverV2(ctx, "42", single); code == 0 {
-		t.Fatal("hidden direct projection")
+	// The avatar card can resolve a hidden DM, without exposing a preview or unread count.
+	if code, row := QryConverV2(ctx, "42", single); code != 0 || row.GetBusiness().GetBusinessId() != id || row.GetMsg() != nil || row.GetUnreadCount() != 0 {
+		t.Fatal("hidden DM mapping", code, row)
+	}
+	if code, _ := QryConverV2(foreign, "ordinary-peer", single); code == 0 {
+		t.Fatal("foreign owner resolved a hidden DM")
 	}
 	set("UPDATE mindlink_owner_barriers SET read_enabled=FALSE")
 	check(true, false, false)

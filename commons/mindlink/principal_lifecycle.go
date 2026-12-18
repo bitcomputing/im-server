@@ -107,7 +107,7 @@ func authorizeRetirementOperationRead(ctx context.Context, tx *sql.Tx, query, or
 
 func assertPrincipalProjectionAbsent(ctx context.Context, tx *sql.Tx, c Claims, avatar string) error {
 	var present int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mindlink_principals WHERE appkey=? AND (principal_id=? OR (environment=? AND tenant_id=? AND avatar_id=?))`, c.AppKey, c.TargetID, c.Environment, c.TenantID, avatar).Scan(&present); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mindlink_principals WHERE appkey=? AND (principal_id=? OR (environment=? AND tenant_id=? AND owner_id=? AND avatar_id=?))`, c.AppKey, c.TargetID, c.Environment, c.TenantID, c.OwnerID, avatar).Scan(&present); err != nil {
 		return ErrUnknownResult
 	}
 	if present != 0 {
@@ -154,28 +154,40 @@ func verifyPrincipalLifecycleSchema(ctx context.Context, db *sql.DB) error {
 	if len(want) != 0 {
 		return ErrNotReady
 	}
-	indices, err := db.QueryContext(ctx, `SELECT INDEX_NAME,NON_UNIQUE,COLUMN_NAME,SUB_PART FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mindlink_principal_lifecycle' AND INDEX_NAME IN ('PRIMARY','uniq_mindlink_lifecycle_avatar') ORDER BY INDEX_NAME,SEQ_IN_INDEX`)
+	indices, err := db.QueryContext(ctx, `SELECT TABLE_NAME,INDEX_NAME,COLUMN_NAME,SUB_PART
+ FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND NON_UNIQUE=0
+ AND TABLE_NAME IN ('mindlink_principals','mindlink_principal_lifecycle')
+ ORDER BY TABLE_NAME,INDEX_NAME,SEQ_IN_INDEX`)
 	if err != nil {
 		return ErrUnknownResult
 	}
 	defer indices.Close()
 	got := map[string][]string{}
 	for indices.Next() {
-		var name, column string
-		var nonUnique int
+		var table, name, column string
 		var prefix sql.NullInt64
-		if indices.Scan(&name, &nonUnique, &column, &prefix) != nil {
+		if indices.Scan(&table, &name, &column, &prefix) != nil {
 			return ErrUnknownResult
 		}
-		if nonUnique != 0 || prefix.Valid {
+		if prefix.Valid {
 			return ErrNotReady
 		}
-		got[name] = append(got[name], column)
+		key := table + "." + name
+		got[key] = append(got[key], column)
 	}
 	if indices.Err() != nil {
 		return ErrUnknownResult
 	}
-	if strings.Join(got["PRIMARY"], ",") != "appkey,principal_id" || strings.Join(got["uniq_mindlink_lifecycle_avatar"], ",") != "environment,tenant_id,appkey,avatar_id" {
+	const avatarKey = "environment,tenant_id,appkey,owner_id,avatar_id"
+	for _, columns := range got {
+		if strings.Join(columns, ",") == "environment,tenant_id,appkey,avatar_id" {
+			return ErrNotReady
+		}
+	}
+	if strings.Join(got["mindlink_principals.PRIMARY"], ",") != "appkey,principal_id" ||
+		strings.Join(got["mindlink_principal_lifecycle.PRIMARY"], ",") != "appkey,principal_id" ||
+		strings.Join(got["mindlink_principals.uniq_mindlink_avatar"], ",") != avatarKey ||
+		strings.Join(got["mindlink_principal_lifecycle.uniq_mindlink_lifecycle_avatar"], ",") != avatarKey {
 		return ErrNotReady
 	}
 	return nil
