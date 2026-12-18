@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -80,12 +81,20 @@ func (v *Verifier) SendMessage(ctx context.Context, db *sql.DB, auth *Authorizat
 		if err != nil {
 			return nil, err
 		}
+		displayText := b.Text
+		if authority.mentionAll && !strings.HasPrefix(displayText, "@所有分身") {
+			if displayText == "" {
+				displayText = "@所有分身"
+			} else {
+				displayText = "@所有分身 " + displayText
+			}
+		}
 		content, err := json.Marshal(struct {
 			Content string         `json:"content"`
 			Extra   string         `json:"extra,omitempty"`
 			Assets  []MessageAsset `json:"assets,omitempty"`
 			ReplyTo *string        `json:"reply_to,omitempty"`
-		}{b.Text, b.Extra, b.Assets, b.ReplyTo})
+		}{displayText, b.Extra, b.Assets, b.ReplyTo})
 		if err != nil {
 			return nil, err
 		}
