@@ -98,7 +98,12 @@ func (v *Verifier) SendMessage(ctx context.Context, db *sql.DB, auth *Authorizat
 			down.TargetId = native.SenderPrincipalID
 			down.MemberCount = 0
 		}
-		if len(authority.mentions) > 0 {
+		switch {
+		case authority.mentionAll && len(authority.mentions) > 0:
+			down.MentionInfo = &pbobjs.MentionInfo{MentionType: pbobjs.MentionType_AllAndSomeone, TargetUsers: authority.mentions}
+		case authority.mentionAll:
+			down.MentionInfo = &pbobjs.MentionInfo{MentionType: pbobjs.MentionType_All}
+		case len(authority.mentions) > 0:
 			down.MentionInfo = &pbobjs.MentionInfo{MentionType: pbobjs.MentionType_Someone, TargetUsers: authority.mentions}
 		}
 		table := "p_hismsgs"

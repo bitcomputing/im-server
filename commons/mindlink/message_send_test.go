@@ -149,3 +149,34 @@ func TestMessageSendQueryBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestMessageSendMentionAll(t *testing.T) {
+	r := messageRequest()
+	r.MentionAll = true
+	claims := Claims{
+		Environment: "dev", TenantID: "fixture-tenant", AppKey: "fixture-app",
+		OwnerID: "42", ActorKind: "owner", ActorID: "42", AvatarGeneration: 0,
+	}
+	digest, err := MessageSendDigest(claims, &r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if digest == reliableASCIIDigest {
+		t.Fatal("mention_all must change semantic digest")
+	}
+	r.RequestDigest = digest
+	v, a := messageProof(t, string(fixtureJSON(t, r)), "messages.send", "POST", MessageSendPath, func(c map[string]any) {
+		c["request_digest"] = digest
+	})
+	got, err := v.ParseMessageSend(a)
+	if err != nil || got == nil || !got.MentionAll {
+		t.Fatalf("mention_all request rejected: got=%+v err=%v", got, err)
+	}
+
+	// Explicit mention_all:false must be rejected (omitempty contract).
+	rawFalse := strings.TrimSuffix(string(fixtureJSON(t, messageRequest())), "}") + `,"mention_all":false}`
+	v2, a2 := messageProof(t, rawFalse, "messages.send", "POST", MessageSendPath, nil)
+	if got2, err2 := v2.ParseMessageSend(a2); got2 != nil || err2 == nil {
+		t.Fatal("explicit mention_all:false accepted")
+	}
+}

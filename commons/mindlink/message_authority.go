@@ -15,6 +15,7 @@ type messageAuthority struct {
 	native     MessageNativeBinding
 	recipients []string
 	mentions   []*pbobjs.UserInfo
+	mentionAll bool
 	kind       string
 	business   *pbobjs.ConversationBusiness
 }
@@ -215,6 +216,12 @@ func authorizeMessage(ctx context.Context, tx *sql.Tx, c Claims, b *MessageSendR
 		return nil, ErrNotReady
 	}
 	if b != nil {
+		if b.MentionAll {
+			if a.kind != "mindlink_group" || a.native.ChannelType != 2 {
+				return nil, ErrForbidden
+			}
+			a.mentionAll = true
+		}
 		for _, avatar := range b.Mentions {
 			id, ok := byAvatar[avatar]
 			if !ok {
