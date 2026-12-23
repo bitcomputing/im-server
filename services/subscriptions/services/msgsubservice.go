@@ -47,15 +47,7 @@ func MsgSubHandle(ctx context.Context, msgs *pbobjs.SubMsgs) {
 			return msg.Msg.MsgId
 		})
 
-		nonce := tools.RandStr(8)
-		tsStr := fmt.Sprintf("%d", time.Now().UnixMilli())
-		headers := map[string]string{
-			"Content-Type": "application/json",
-			"appkey":       appKey,
-			"nonce":        nonce,
-			"timestamp":    tsStr,
-			"signature":    tools.SHA1(fmt.Sprintf("%s%s%s", appInfo.AppSecret, nonce, tsStr)),
-		}
+		headers := buildSubHeaders(appKey, appInfo.AppSecret, time.Now())
 		body := tools.ToJson(event)
 
 		// 以推送路由为key，建立熔断机制，滑动窗口内失败率过高，则熔断，直到窗口内成功率达到阈值，恢复
@@ -69,6 +61,7 @@ func MsgSubHandle(ctx context.Context, msgs *pbobjs.SubMsgs) {
 			logs.WithContext(ctx).Infof("msg sub success:%v", msgIds)
 		} else { //failed
 			logs.WithContext(ctx).Errorf("msg sub failed:%v\terr:%v", msgIds, err)
+			EnqueueSubEventRetry(ctx, appKey, string(EventType_Message), msgIds, body, err.Error())
 		}
 	}
 }

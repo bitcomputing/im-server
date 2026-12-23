@@ -6,6 +6,7 @@ import (
 	"im-server/commons/gmicro"
 	"im-server/commons/gmicro/actorsystem"
 	"im-server/services/subscriptions/actors"
+	"im-server/services/subscriptions/services"
 )
 
 var serviceName string = "subscriptions"
@@ -23,7 +24,9 @@ func (manager *SubscriptionManager) RegisterActors(register gmicro.IActorRegiste
 
 func (manager *SubscriptionManager) Startup(args map[string]interface{}) {
 	fmt.Println("Startup", serviceName)
+	services.StartSubRetryLoop()
 }
 func (manager *SubscriptionManager) Shutdown(force bool) {
 	fmt.Println("Shutdown", serviceName)
+	services.StopSubRetryLoop()
 }
