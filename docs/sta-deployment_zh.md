@@ -37,6 +37,8 @@ ALB 终止 TLS，按域名转发 HTTP 到部署机 Nginx 的 80 端口。将 `de
 
 ## 手动部署 STA 和 PRE 的 IM
 
+生产机使用同一 PowerShell 入口，主机、Compose 文件和恢复步骤见 [PRO 单节点 IM 更新](pro-deployment_zh.md)。
+
 在本机仓库根目录用 PowerShell 执行。脚本通过 SSH 连接部署机，从现有容器定位当前发布配置及 Compose 文件。
 
 ```powershell
