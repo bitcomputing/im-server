@@ -248,7 +248,7 @@ func TestStationStopMigrationMatchesFreshSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(strings.ReplaceAll(string(initial), "\r\n", "\n"), strings.ReplaceAll(string(migration), "\r\n", "\n")) || !strings.Contains(string(initial), "VALUES('jimdb_version','20261218')") {
+	if !strings.Contains(strings.ReplaceAll(string(initial), "\r\n", "\n"), strings.ReplaceAll(string(migration), "\r\n", "\n")) || !strings.Contains(string(initial), "VALUES('jimdb_version','20261223')") {
 		t.Fatal("fresh schema or migration registration differs")
 	}
 }

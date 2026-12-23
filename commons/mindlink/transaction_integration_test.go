@@ -592,7 +592,15 @@ func TestMySQLFreshAndUpgradeKeepExistingData(t *testing.T) {
 		if _, err := other.Exec(base); err != nil {
 			t.Fatal(err)
 		}
-		if !fresh {
+		if fresh {
+			var version string
+			if err := other.QueryRow("SELECT conf_value FROM globalconfs WHERE conf_key='jimdb_version'").Scan(&version); err != nil || version != expectedSchemaVersion {
+				t.Fatalf("fresh database has version %q before startup, want %s: %v", version, expectedSchemaVersion, err)
+			}
+			if _, err := other.Exec("SELECT id FROM sub_event_retries LIMIT 0"); err != nil {
+				t.Fatalf("fresh database lacks subscription retries before startup: %v", err)
+			}
+		} else {
 			if _, err := other.Exec("UPDATE globalconfs SET conf_value='20260908' WHERE conf_key='jimdb_version'"); err != nil {
 				t.Fatal(err)
 			}
@@ -609,11 +617,14 @@ func TestMySQLFreshAndUpgradeKeepExistingData(t *testing.T) {
 		if err := dbcommons.InitMysql(); err != nil {
 			t.Fatal("owned migration database failed to open")
 		}
-		dbcommons.Upgrade()
+		upgradeErr := dbcommons.Upgrade()
 		dbcommons.CloseDB()
 		configures.Config = saved
+		if upgradeErr != nil {
+			t.Fatal(upgradeErr)
+		}
 		var version string
-		if err := other.QueryRow("SELECT conf_value FROM globalconfs WHERE conf_key='jimdb_version'").Scan(&version); err != nil || version != "20261218" {
+		if err := other.QueryRow("SELECT conf_value FROM globalconfs WHERE conf_key='jimdb_version'").Scan(&version); err != nil || version != expectedSchemaVersion {
 			t.Fatal("real migration entry did not finish new metadata version")
 		}
 		var nickname string
@@ -627,7 +638,7 @@ func TestMySQLFreshAndUpgradeKeepExistingData(t *testing.T) {
 			}
 		}
 		var pair []string
-		for _, table := range []string{"mindlink_operations", "mindlink_tickets", "mindlink_owner_barriers", "mindlink_principals", "mindlink_principal_lifecycle", "conversation_seen", "message_sequence"} {
+		for _, table := range []string{"mindlink_operations", "mindlink_tickets", "mindlink_owner_barriers", "mindlink_principals", "mindlink_principal_lifecycle", "conversation_seen", "message_sequence", "sub_event_retries"} {
 			var name, ddl string
 			if err := other.QueryRow("SHOW CREATE TABLE "+table).Scan(&name, &ddl); err != nil {
 				t.Fatal(err)

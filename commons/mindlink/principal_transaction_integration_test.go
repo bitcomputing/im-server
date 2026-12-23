@@ -243,7 +243,7 @@ func TestMySQLAvatarOwnerUpgradeRestoresOriginalRequest(t *testing.T) {
 	if _, err := NewNativeFence(ctx, db); err != ErrNotReady {
 		t.Fatal("partial upgrade ready", err)
 	}
-	if err := upgradeNativeFixture(t, db, cfg, "20261218"); err != nil {
+	if err := upgradeNativeFixture(t, db, cfg, expectedSchemaVersion); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := NewNativeFence(ctx, db); err != nil {

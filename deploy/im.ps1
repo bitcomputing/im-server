@@ -27,6 +27,26 @@ if (-not $Current -and -not $releaseCommit) {
     Write-Host "Using local branch '$stage' at $releaseCommit."
 }
 
+function Assert-StaSchemaVersion([string]$Commit) {
+    # Check the selected commit, even when this checkout is on another branch.
+    $files = git -C $PSScriptRoot ls-tree --full-tree --name-only "${Commit}:commons/dbcommons/sqls"
+    if ($LASTEXITCODE -ne 0) { throw "Could not read STA migrations from $Commit." }
+    $latest = $files | Where-Object { $_ -cmatch '^[0-9]{8}\.sql$' } | Sort-Object | Select-Object -Last 1
+    if (-not $latest) { throw "No dated STA migrations found in $Commit." }
+    $sql = git -C $PSScriptRoot show "${Commit}:sql/imserver.sql"
+    if ($LASTEXITCODE -ne 0) { throw "Could not read STA initialization SQL from $Commit." }
+    $versions = [regex]::Matches(($sql -join "`n"), "VALUES\(\s*'jimdb_version'\s*,\s*'([0-9]{8})'\s*\)")
+    if ($versions.Count -ne 1) { throw 'Expected one jimdb_version in sql/imserver.sql.' }
+    $version = $versions[0].Groups[1].Value
+    if ("$version.sql" -ne $latest) {
+        throw "STA schema mismatch in ${Commit}: sql/imserver.sql declares $version, latest migration is $latest. Update the initialization SQL before deployment."
+    }
+}
+
+if ($stage -eq 'sta' -and $releaseCommit) {
+    Assert-StaSchemaVersion $releaseCommit
+}
+
 $remoteCommand = 'sudo -n python3 -B - --environment ' + $stage
 if ($releaseCommit) {
     $releaseCommit = $releaseCommit.ToLowerInvariant()
