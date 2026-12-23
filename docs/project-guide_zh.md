@@ -352,7 +352,7 @@ LevelDB 是进程内嵌入式存储，可由 `kvdb.isOpen` 开关控制。默认
 
 ### 8.4 初始化和升级
 
-新库使用 `sql/imserver.sql` 初始化；当前文件会写入 `globalconfs.jimdb_version = 20260908`。已有数据库启动时由 `dbcommons.Upgrade()` 读取版本，按日期顺序执行更高版本的嵌入 SQL。
+新库使用 `sql/imserver.sql` 初始化；其中 `globalconfs` 的 `jimdb_version` 必须与最新增量 SQL 版本一致。已有数据库启动时由 `dbcommons.Upgrade()` 读取版本，按日期顺序执行更高版本的嵌入 SQL。
 
 新增表字段时，需要考虑“老库增量升级”和“新库直接初始化”两条路径，并保持结构、版本一致。该升级实现不是整批事务回滚机制；某个脚本失败时会打印错误，外层仍可能继续尝试后续版本。部署前应在数据库副本演练，并检查每个迁移结果与最终版本。
 

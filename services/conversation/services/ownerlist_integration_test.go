@@ -75,7 +75,7 @@ func TestOwnerListRequiresNegotiationReadAndMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 		var version string
-		if err := db.QueryRow("SELECT conf_value FROM globalconfs WHERE conf_key='jimdb_version'").Scan(&version); err != nil || version != "20261218" {
+		if err := db.QueryRow("SELECT conf_value FROM globalconfs WHERE conf_key='jimdb_version'").Scan(&version); err != nil || version != "20261223" {
 			t.Fatal("migration version", version, err)
 		}
 		check(true, true, true)
