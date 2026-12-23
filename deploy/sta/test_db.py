@@ -77,7 +77,9 @@ class StaDatabaseTests(unittest.TestCase):
 
     def test_package_schema_version(self):
         root = Path(__file__).resolve().parents[2]
-        self.assertEqual(db.schema_version(root), '20261218')
+        migrations = root / 'commons/dbcommons/sqls'
+        latest = max(path.stem for path in migrations.glob('????????.sql') if path.stem.isdigit())
+        self.assertEqual(db.schema_version(root), latest, 'STA readiness must match the last startup migration')
 
     def test_sta_admin_secret_required(self):
         with self.assertRaisesRegex(ValueError, 'adminSecret'):

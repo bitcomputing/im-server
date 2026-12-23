@@ -1010,7 +1010,7 @@ CREATE TABLE IF NOT EXISTS `message_sequence` (
   PRIMARY KEY (`app_key`,`conver_id`,`channel_type`,`sub_channel`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
-INSERT IGNORE INTO `globalconfs` (`conf_key`,`conf_value`)VALUES('jimdb_version','20261218');
+INSERT IGNORE INTO `globalconfs` (`conf_key`,`conf_value`)VALUES('jimdb_version','20261223');
 INSERT IGNORE INTO `accounts`(`account`,`password`)VALUES('admin','7c4a8d09ca3762af61e59520943dc26494f8941b');
 
 -- Mindlink original request binding
@@ -1162,3 +1162,21 @@ CREATE TABLE IF NOT EXISTS mindlink_station_stops (
   UNIQUE KEY uniq_mindlink_station_operation (issuer,operation_id),
   CONSTRAINT chk_mindlink_station_stop CHECK (epoch>0 AND policy_version>0 AND msg_seq_no>0 AND msg_time>0 AND reason IN ('auth_failed','account_unavailable','server_rejected','tls_failed'))
 ) ENGINE=InnoDB;
+
+-- Failed subscription callbacks awaiting retry
+CREATE TABLE IF NOT EXISTS `sub_event_retries` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `app_key` varchar(64) NOT NULL DEFAULT '',
+  `event_type` varchar(32) NOT NULL DEFAULT 'message',
+  `msg_ids` varchar(1024) NOT NULL DEFAULT '',
+  `payload_json` mediumtext NOT NULL,
+  `retry_count` int NOT NULL DEFAULT 0,
+  `next_retry_at` bigint NOT NULL DEFAULT 0,
+  `last_error` varchar(512) NOT NULL DEFAULT '',
+  `status` tinyint NOT NULL DEFAULT 0,
+  `created_at` bigint NOT NULL DEFAULT 0,
+  `updated_at` bigint NOT NULL DEFAULT 0,
+  PRIMARY KEY (`id`),
+  KEY `idx_sub_retry_status_next` (`status`, `next_retry_at`),
+  KEY `idx_sub_retry_updated` (`updated_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
